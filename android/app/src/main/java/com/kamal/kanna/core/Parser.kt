@@ -1,0 +1,124 @@
+package com.kamal.kanna.core
+
+/** What the user asked for. The parser only reads words; Actions decides against the stored data. */
+sealed interface Cmd {
+    data object Stop : Cmd
+    data object Undo : Cmd
+    data class Brief(val kind: BriefKind?) : Cmd
+    data class CreateProject(val name: String, val stream: String?, val priority: Priority?) : Cmd
+    data class Park(val target: String, val park: Boolean) : Cmd
+    data class Remind(val body: String, val myVoice: Boolean) : Cmd
+    data class Snooze(val body: String) : Cmd
+    data class SetPriority(val target: String, val priority: Priority) : Cmd
+    data class SetStatus(val target: String, val status: Status) : Cmd
+    data class Close(val target: String) : Cmd
+    data class Ask(val target: String, val highOnly: Boolean) : Cmd
+    data class Note(val rest: String) : Cmd
+    data class Correct(val wrong: String, val right: String) : Cmd
+    data class Log(val text: String) : Cmd
+    /** Needs the PC brain: learned | plan | now | why | teach | question */
+    data class Brain(val kind: String, val text: String) : Cmd
+}
+
+object Parser {
+    private const val DONE =
+        "done|completed|complete|finished|resolved|closed|over|mudinjiduchu|mudinjiruchu|mudinjathu|mudinjidichu|mudinjachu|mudichitten|mudichiten"
+    private const val PRIO = "high|top|urgent|important|medium|normal|low"
+
+    fun priorityOf(w: String): Priority = when (w) {
+        "high", "top", "urgent", "important" -> Priority.HIGH
+        "low" -> Priority.LOW
+        else -> Priority.MEDIUM
+    }
+
+    private fun brain(t: String): Cmd.Brain? {
+        if (Regex("\\b(what have you (learned|learnt|noticed)|what do you know about me|how do i work|what's my (work )?style)\\b").containsMatchIn(t))
+            return Cmd.Brain("learned", t)
+        if (Regex("^(plan my day|what's my plan|what is my plan|what's the plan|what is the plan|today's plan|plan for today|what should i do today|enna plan)").containsMatchIn(t))
+            return Cmd.Brain("plan", t)
+        if (Regex("^(what should i do (now|next|first)|what('s| is) next|what next|ippo enna (pannanum|pannalam)|enna pannanum)").containsMatchIn(t))
+            return Cmd.Brain("now", t)
+        Regex("^why (is|are|did you put|is the|are the)\\s+(.+)$").find(t)?.let { return Cmd.Brain("why", it.groupValues[2]) }
+        Regex("^(remember that|keep in mind that|keep in mind|from now on|my rule is|note that i|i work best|i prefer|i like to work|i don't like)\\s*(.*)$").find(t)?.let {
+            val body = if (it.groupValues[1].startsWith("i ")) t else it.groupValues[2]
+            if (body.isNotBlank()) return Cmd.Brain("teach", body)
+        }
+        if (Regex("^(when did i|when was|when is|did i|have i|how many|who is|who was|what did i|which project|how is .+ going|how's .+ going|status of|tell me about)\\b").containsMatchIn(t))
+            return Cmd.Brain("question", t)
+        return null
+    }
+
+    fun parse(raw: String): Cmd {
+        val t = TextUtil.normalize(raw)
+        if (t.isBlank()) return Cmd.Log("")
+
+        if (Regex("^(stop|podhum|pothum|quiet|be quiet|shut up|enough|cancel|never ?mind|no|nope|nothing|no thanks|no thank you|illa|onnum illa|onnumilla|that's all|that's it|thats it|that is all|good night|bye)$").matches(t)) return Cmd.Stop
+        if (Regex("^(undo|undo that|cancel that|delete that|remove that|scratch that|venam|vendam)$").matches(t)) return Cmd.Undo
+
+        brain(t)?.let { return it }
+
+        Regex("^not\\s+(.+?)\\s+(?:it's\\s+|its\\s+|it is\\s+)?(.+)$").find(t)?.let {
+            if (TextUtil.tokens(t).size <= 6) return Cmd.Correct(it.groupValues[1], it.groupValues[2])
+        }
+
+        if (TextUtil.tokens(t).size <= 7 && Regex("\\b(brief|briefing|wrap|wrap up|wrapup|summary|recap)\\b").containsMatchIn(t) &&
+            !t.startsWith("remind")) {
+            val kind = when {
+                Regex("\\b(morning|day|today)\\b").containsMatchIn(t) -> BriefKind.MORNING
+                Regex("\\b(evening|night|wrap)\\b").containsMatchIn(t) -> BriefKind.EVENING
+                else -> null
+            }
+            return Cmd.Brief(kind)
+        }
+
+        Regex("^(?:please\\s+)?(?:create|add|start|make|open|new)\\s+(?:a\\s+)?(?:new\\s+)?project\\s+(?:called\\s+|named\\s+)?(.+?)(?:\\s+(?:under|in|into)\\s+(?:the\\s+|my\\s+)?(.+?)(?:\\s+stream)?)?(?:\\s+(?:with\\s+|as\\s+)?($PRIO)(?:\\s+priority)?)?$")
+            .find(t)?.let { m ->
+                return Cmd.CreateProject(
+                    TextUtil.titleCase(m.groupValues[1]),
+                    m.groupValues[2].ifBlank { null }?.let { TextUtil.titleCase(it) },
+                    m.groupValues[3].ifBlank { null }?.let { priorityOf(it) },
+                )
+            }
+        Regex("^new project\\s+(.+)$").find(t)?.let { return Cmd.CreateProject(TextUtil.titleCase(it.groupValues[1]), null, null) }
+
+        Regex("^(un)?park\\s+(?:the\\s+)?(.+?)(?:\\s+project)?$").find(t)?.let {
+            return Cmd.Park(it.groupValues[2], it.groupValues[1].isEmpty())
+        }
+
+        if (Regex("^(?:snooze|remind me again|later)\\b").containsMatchIn(t)) return Cmd.Snooze(t)
+        if (Regex("\\b(remind|reminder|ninaivu|nyabagam|gnabagam)\\b").containsMatchIn(t)) {
+            val voice = Regex("\\b(?:in|with|using)\\s+my\\s+(?:own\\s+)?voice\\b|\\bmy\\s+(?:own\\s+)?voice\\b|\\ben\\s+kural\\b|\\ben voice la\\b")
+            val myVoice = voice.containsMatchIn(t)
+            var body = voice.replace(t, " ")
+            body = body.replace(Regex("\\b(please|can you|could you|set a reminder|set reminder|add a reminder|create a reminder|remind me|reminder|remind|ninaivu paduthu|nyabagam paduthu|gnabagam paduthu)\\b"), " ")
+            return Cmd.Remind(body.replace(Regex("\\s+"), " ").trim(), myVoice)
+        }
+
+        if (Regex("\\b(pending|what's open|what is open|open items|enna irukku|what do i have|what are my tasks|my tasks|what's left|what is left|what's high priority|what is high priority)\\b").containsMatchIn(t)) {
+            val high = Regex("\\b(high priority|urgent|important)\\b").containsMatchIn(t)
+            return Cmd.Ask(t, high)
+        }
+
+        Regex("^(?:make|set|mark|change|move)\\s+(.+?)\\s+(?:to\\s+|as\\s+)?($PRIO)(?:\\s+priority)?$").find(t)?.let {
+            return Cmd.SetPriority(it.groupValues[1], priorityOf(it.groupValues[2]))
+        }
+        Regex("^(.+?)\\s+(?:is\\s+)?(?:a\\s+)?($PRIO)\\s+priority$").find(t)?.let {
+            return Cmd.SetPriority(it.groupValues[1], priorityOf(it.groupValues[2]))
+        }
+        Regex("^(.+?)\\s+(?:is\\s+)?(urgent)$").find(t)?.let { return Cmd.SetPriority(it.groupValues[1], Priority.HIGH) }
+
+        Regex("^(?:mark\\s+|set\\s+)?(.+?)\\s+(?:is\\s+|as\\s+)?(at risk|on track|off track|blocked)$").find(t)?.let {
+            val s = when (it.groupValues[2]) { "on track" -> Status.ON_TRACK; "blocked" -> Status.BLOCKED; else -> Status.AT_RISK }
+            return Cmd.SetStatus(it.groupValues[1], s)
+        }
+
+        Regex("^(?:mark\\s+|close\\s+)?(.+?)\\s+(?:is\\s+|as\\s+)?($DONE)$").find(t)?.let { return Cmd.Close(it.groupValues[1]) }
+        Regex("^(?:close|finish|complete|tick off)\\s+(.+)$").find(t)?.let { return Cmd.Close(it.groupValues[1]) }
+
+        Regex("^(?:add\\s+a\\s+|make\\s+a\\s+|take\\s+a\\s+|save\\s+a\\s+)?note\\s+(?:for\\s+|on\\s+|to\\s+|in\\s+|about\\s+)?(.+)$").find(t)?.let {
+            return Cmd.Note(it.groupValues[1])
+        }
+
+        return Cmd.Log(t)
+    }
+}

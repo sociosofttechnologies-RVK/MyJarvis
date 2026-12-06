@@ -1,0 +1,101 @@
+# Kanna v0.2.1 — voice companion with a home PC brain
+
+Kanna lives on your phone (Realme Narzo 70) and thinks on your home PC. You say **"Hey Kanna"**, talk in Tamil–English, and it logs, reminds, plans and learns how you work. Everything stays on your phone and PC; nothing goes to the internet.
+
+| Part | Folder | Runs on |
+| --- | --- | --- |
+| Phone app (voice, wake word, reminders, briefs, memory) | `android/` | Narzo 70 |
+| Kanna Brain (understanding, linking, priorities with reasons, learning your style, nightly plan) | `pc-brain/` | Your PC, with Ollama |
+
+---
+
+## 1. Get the APK (phone)
+
+1. Push this whole folder to the **MyJarvis** repo (`main` branch). Include the hidden `.github` folder.
+2. On github.com → **Actions** → **Build APK** → wait for the green tick (about 6–10 min).
+3. Open the run → **Artifacts** → download `kanna-apk` → unzip → install `app-debug.apk` on the phone.
+
+The same run also tests the phone logic and the PC brain. If it goes red, copy the error to Claude.
+
+## 2. Phone setup (one time)
+
+| Step | In the app |
+| --- | --- |
+| 1 | Allow microphone and notifications |
+| 2 | Download offline wake model (36 MB, Wi-Fi) |
+| 3 | Let Kanna run in the background. Then in phone Settings → Apps → Kanna: **Autostart on**, **Battery: No restrictions** |
+| 4 | Check offline speech packs: download **English (India)** and **Tamil**; install the English (India) voice in Text-to-speech |
+| 5 | Start Kanna |
+
+## 3. PC brain setup (one time, about 20 minutes, mostly downloads)
+
+| Step | Do this |
+| --- | --- |
+| 1 | Install **Python 3.10 or newer** from python.org (tick "Add python.exe to PATH") |
+| 2 | Install **Ollama** from ollama.com and open it |
+| 3 | Open Command Prompt and download the AI models (one time, about 3 GB): `ollama pull qwen2.5:1.5b` then `ollama pull qwen2.5:3b` then `ollama pull nomic-embed-text` |
+| 4 | Copy the `pc-brain` folder to the PC (e.g. `C:\Kanna\pc-brain`) and double-click **start_kanna_brain.bat** |
+| 5 | The window shows **PC brain address** (like `192.168.1.10:8765`) and a **Brain key**. If Windows asks about the firewall, allow **Private networks** |
+| 6 | On the phone: Kanna → Settings → enter the address and key → **Save** → **Test connection** → **Sync now** |
+
+**Start with Windows:** press Win+R → type `shell:startup` → put a shortcut to `start_kanna_brain.bat` there.
+
+**Laptop power (Vostro 3591):** Settings → System → Power → *When plugged in, put my device to sleep after* → **Never**, and keep it plugged in at night. If the laptop was asleep or off at 23:30, Kanna catches up the next morning when the laptop wakes. That first morning's brief uses the simpler plan; the full plan follows a few minutes later ("Plan my day").
+
+### Pick models for your PC
+
+Edit `pc-brain/config.json` (created on first start) and restart the brain window.
+
+| Your PC | fast_model (live answers) | deep_model (nightly thinking) |
+| --- | --- | --- |
+| NVIDIA GPU with 12 GB+ | `qwen2.5:7b` | `qwen2.5:14b` |
+| NVIDIA GPU with 6–8 GB | `qwen2.5:3b` | `qwen2.5:7b` (default) |
+| No GPU, 16 GB+ RAM | `qwen2.5:3b` | `qwen2.5:7b` (slow, but it runs overnight) |
+| **No GPU, 8 GB RAM (your Vostro 3591, the default)** | `qwen2.5:1.5b` | `qwen2.5:3b` |
+
+On your laptop expect a few seconds to understand a sentence, 10–30 s for "Plan my day", and a few minutes for the nightly plan. Close heavy apps (Chrome with many tabs) for faster answers. More RAM (16 GB) would let you move up a row.
+
+Any Ollama chat model works. Run `ollama pull <name>` for each one you set.
+
+---
+
+## What you can say
+
+| Say | What happens |
+| --- | --- |
+| Everything from v0.1 | Updates, tasks, blockers, notes, reminders (also in your own voice), priority, status, done, undo, "not Malari, Bharath", park, briefs |
+| Any free sentence, e.g. "bathroom kozhaya leak romba aagudhu, seekiram fix pannanum" | If the rules can't place it, the PC brain understands it: *Home Maintenance, need to fix the bathroom leak, urgent* |
+| "Plan my day" | Top 3 for today, each with why |
+| "What should I do now?" | The single best next thing, and why |
+| "Why is Bharath first?" | The reasons behind the ranking |
+| "What have you learned about me?" | Your work patterns, in plain words |
+| "Remember that Malari comes first this month" / "I work best in the mornings" | A rule Kanna follows when planning |
+| "When did I last update Malari?" / "How is Bharath going?" | Answers from your own data |
+
+## How Kanna thinks (on the PC)
+
+| Step | When | What |
+| --- | --- | --- |
+| Sync | Every 20 min on home Wi-Fi, after changes, and just before the morning brief | The phone sends its data; the PC sends back priorities, links and the plan |
+| Linking | Each sync | Related entries are joined by meaning (e.g. "call plumber Ravi" ↔ "bathroom leak getting worse") |
+| Priority | Each sync | Score from deadline, project priority, blocking, your slip history, age and your usual hours, with spoken reasons |
+| Learning | Each sync | From what you do: when you log, when you finish each stream, what you let slip, how late tasks run, whether you act on nudges |
+| Nightly reflection | 23:30 | Reviews the day with your rules and patterns, writes tomorrow's plan, nudges and a profile of how you work |
+| Morning brief | 08:30 | Reminders + **"Here's your plan…"** from the night before + nudges |
+
+Away from home: everything still works with the v0.1 rules. "Plan my day" and "What have you learned" use the last saved plan and profile; things you teach are saved and sent at the next sync.
+
+## Trial checklist (please report)
+
+1. Wake word: does "Hey Kanna" work? (The app's log shows what it heard.)
+2. Background: does it still wake after 30–60 minutes with the screen off?
+3. Mixed speech: 20 real sentences. Which went to the wrong project or type?
+4. PC brain: does **Test connection** succeed? How long do "Plan my day" answers take?
+5. Morning: did the 08:30 brief say "Here's your plan"?
+6. Battery use after one day, and the PC's CPU, RAM and graphics card (to tune the models).
+
+## For developers
+
+- Phone logic (no Android code): `android/app/src/main/java/com/kamal/kanna/core`, tests in `CoreLogicTest`.
+- Brain: `pc-brain/kanna_brain/thinking.py`. Tests use a fake model and need no Ollama: `cd pc-brain && python -m unittest discover tests`.
+- The API needs the `X-Kanna-Key` header. Endpoints: `GET /health`, `POST /sync`, `/understand`, `/ask`, `/reflect`.

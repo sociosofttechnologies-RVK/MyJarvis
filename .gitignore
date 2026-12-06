@@ -1,0 +1,12 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+.kotlin/
+__pycache__/
+*.pyc
+pc-brain/config.json
+pc-brain/*.db
