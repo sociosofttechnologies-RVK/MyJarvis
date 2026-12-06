@@ -24,6 +24,10 @@ class BriefService : Service() {
         private const val EXTRA_KIND = "kind"
         private const val EXTRA_REMINDER = "reminder"
         private const val EXTRA_ATTEMPT = "attempt"
+        private const val EXTRA_TALK = "talk"
+
+        fun talk(ctx: Context, id: Long) =
+            launch(ctx, Intent(ctx, BriefService::class.java).putExtra(EXTRA_TALK, id))
 
         fun brief(ctx: Context, kind: BriefKind, attempt: Int) =
             launch(ctx, Intent(ctx, BriefService::class.java).putExtra(EXTRA_KIND, kind.name).putExtra(EXTRA_ATTEMPT, attempt))
@@ -91,14 +95,25 @@ class BriefService : Service() {
                 if (kind == BriefKind.MORNING && client.configured()) client.syncBlocking(8000)
                 main.post {
                     pendingBuilds--
-                    val briefs = Briefs(db, prefs, prefs.userName)
+                    val briefs = Briefs(db, prefs, prefs.userName, slapOn = prefs.slapOn)
                     val items = if (kind == BriefKind.MORNING) briefs.morning(brain = client.view()) else briefs.evening()
+                    BriefText.save(this, kind.name, items)
                     Bus.log("Playing ${kind.name.lowercase()} brief")
                     Bus.changed()
                     deliver(Job(items, listenAfter = kind == BriefKind.EVENING, reminderId = null))
                     if (kind == BriefKind.EVENING && client.configured()) client.syncAsync()
                 }
             }
+            return START_NOT_STICKY
+        }
+        val talkId = intent.getLongExtra(EXTRA_TALK, -1L)
+        if (talkId > 0) {
+            val c = db.clip(talkId)
+            if (c == null || c.played) { finishIfIdle(); return START_NOT_STICKY }
+            db.saveClip(c.copy(played = true))
+            Bus.log("Future me: ${c.title}")
+            deliver(Job(listOf(BriefItem.Say("${prefs.userName}, here's what you told yourself."), BriefItem.Play(c.path)),
+                listenAfter = false, reminderId = null))
             return START_NOT_STICKY
         }
         val job = run {
@@ -117,12 +132,10 @@ class BriefService : Service() {
     }
 
     private fun deliver(job: Job) {
-        val am = sys<AudioManager>()
-        // Silent mode or Do Not Disturb: don't speak, show it instead. (Vibrate still speaks.)
-        val nm = sys<NotificationManager>()
-        if (am.ringerMode == AudioManager.RINGER_MODE_SILENT || nm.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL) {
+        // Quiet mode (manual, Silent, Do not disturb or quiet hours) and no earphones: show it instead.
+        if (!QuietState.canSpeak(this)) {
             val text = job.items.filterIsInstance<BriefItem.Say>().joinToString(" ") { it.text }
-            Notifs.alert(this, if (job.reminderId != null) 3000 + (job.reminderId % 1000).toInt() else 51, "Kanna", text)
+            Notifs.quietText(this, text, if (job.reminderId != null) 3000 + (job.reminderId % 1000).toInt() else 51)
             if (job.reminderId != null) KannaService.instance?.let { it.hold(); it.release(false, job.reminderId) }
             finishIfIdle(); return
         }
@@ -160,6 +173,7 @@ class BriefService : Service() {
         when (val item = job.items[i]) {
             is BriefItem.Say -> sp.speak(item.text) { play(job, i + 1) }
             is BriefItem.Play -> sp.play(item.path) { play(job, i + 1) }
+            is BriefItem.Slap -> SlapPlayer.play(this, sp, item) { play(job, i + 1) }
         }
     }
 

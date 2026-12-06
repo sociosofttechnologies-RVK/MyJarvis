@@ -25,7 +25,7 @@
         android:icon="@drawable/ic_kanna"
         android:label="Kanna"
         android:usesCleartextTraffic="true"
-        android:theme="@android:style/Theme.Material.Light">
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
             android:name=".MainActivity"

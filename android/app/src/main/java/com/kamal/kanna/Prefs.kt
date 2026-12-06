@@ -46,6 +46,46 @@ class Prefs(ctx: Context) : NudgeMemory {
         get() = sp.getLong("lastSync", 0L)
         set(v) = sp.edit().putLong("lastSync", v).apply()
 
+    // ---------- Slap Me / Quiet ----------
+    var slapOn: Boolean
+        get() = sp.getBoolean("slapOn", true)
+        set(v) = sp.edit().putBoolean("slapOn", v).apply()
+    /** gentle | firm | slap */
+    var slapLevel: String
+        get() = sp.getString("slapLevel", "firm")!!
+        set(v) = sp.edit().putString("slapLevel", v).apply()
+    var quietManual: Boolean
+        get() = sp.getBoolean("quiet", false)
+        set(v) = sp.edit().putBoolean("quiet", v).apply()
+    var quietOnSilent: Boolean
+        get() = sp.getBoolean("quietSilent", true)
+        set(v) = sp.edit().putBoolean("quietSilent", v).apply()
+    var earphonesOnly: Boolean
+        get() = sp.getBoolean("earOnly", true)
+        set(v) = sp.edit().putBoolean("earOnly", v).apply()
+    var quietHours: Boolean
+        get() = sp.getBoolean("quietHours", true)
+        set(v) = sp.edit().putBoolean("quietHours", v).apply()
+    var quietStart: String
+        get() = sp.getString("quietStart", "22:30")!!
+        set(v) = sp.edit().putString("quietStart", v).apply()
+    var quietEnd: String
+        get() = sp.getString("quietEnd", "07:00")!!
+        set(v) = sp.edit().putString("quietEnd", v).apply()
+    /** The last brief as text, for the Today and Quiet screens. */
+    var lastBrief: String
+        get() = sp.getString("lastBrief", "")!!
+        set(v) = sp.edit().putString("lastBrief", v).apply()
+    var lastBriefAt: Long
+        get() = sp.getLong("lastBriefAt", 0L)
+        set(v) = sp.edit().putLong("lastBriefAt", v).apply()
+    var lastBriefKind: String
+        get() = sp.getString("lastBriefKind", "")!!
+        set(v) = sp.edit().putString("lastBriefKind", v).apply()
+    var scheduledTalkIds: Set<String>
+        get() = sp.getStringSet("schedTalk", emptySet())!!.toSet()
+        set(v) = sp.edit().putStringSet("schedTalk", v).apply()
+
     var scheduledReminderIds: Set<String>
         get() = sp.getStringSet("sched", emptySet())!!.toSet()
         set(v) = sp.edit().putStringSet("sched", v).apply()
@@ -62,5 +102,8 @@ class Prefs(ctx: Context) : NudgeMemory {
     }
 
     override fun lastShown(key: String) = sp.getLong("nudge_$key", 0L)
-    override fun mark(key: String, at: Long) { sp.edit().putLong("nudge_$key", at).apply() }
+    override fun mark(key: String, at: Long) {
+        sp.edit().putLong("nudge_$key", at).putInt("nudgec_$key", sp.getInt("nudgec_$key", 0) + 1).apply()
+    }
+    override fun count(key: String) = sp.getInt("nudgec_$key", 0)
 }

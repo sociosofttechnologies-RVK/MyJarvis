@@ -1,4 +1,4 @@
-# Kanna v0.2.1 — voice companion with a home PC brain
+# Kanna v0.3 — voice companion with a home PC brain
 
 Kanna lives on your phone (Realme Narzo 70) and thinks on your home PC. You say **"Hey Kanna"**, talk in Tamil–English, and it logs, reminds, plans and learns how you work. Everything stays on your phone and PC; nothing goes to the internet.
 
@@ -71,6 +71,22 @@ Any Ollama chat model works. Run `ollama pull <name>` for each one you set.
 | "What have you learned about me?" | Your work patterns, in plain words |
 | "Remember that Malari comes first this month" / "I work best in the mornings" | A rule Kanna follows when planning |
 | "When did I last update Malari?" / "How is Bharath going?" | Answers from your own data |
+
+## New in v0.3: Today screen, Slap Me, Quiet mode, Self talk
+
+The app now opens on a black, white and red **Today** screen for silent glances, with tabs for Slap Me, Self talk, Quiet and Setup.
+
+| Say | What happens |
+| --- | --- |
+| "Record a slap" / "record a slap for Malari" / "record a slap for personal" | Records your own wake-up line (general, one project, or a stream) |
+| "Slap me mode on / off", "slap level gentle / firm / hard" | Turns it on or off and sets how hard (Gentle: normal volume; Firm: at least 70%; Slap: full volume, twice) |
+| (automatic) | When a task slips twice, a reminder is missed, a high-priority item goes overdue, or you ignore the same nudge 3 times, the brief plays your own slap clip before naming the item. At most 2 per brief, once per item a day |
+| "Go quiet" / "quiet mode on", "speak again" / "quiet mode off" | Quiet mode: Kanna shows silent notifications instead of speaking. Also automatic on Silent, Do not disturb and in quiet hours (22:30–07:00); with earphones in, it still speaks |
+| "Self talk" | Kanna stays silent while you talk (pause a few seconds to finish), then plays it straight back (Mirror) |
+| "Talk to me tomorrow at 7" / "self talk for Monday" | Future me: records now, plays it back then (a day without a time means 7 am) |
+| "Play my last talk" / "play my talk from yesterday" | Journal: replays a saved talk |
+
+Slap clips and self talks stay on the phone and are never sent to the PC brain.
 
 ## How Kanna thinks (on the PC)
 

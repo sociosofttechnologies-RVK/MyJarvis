@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.kamal.kanna.core.Clip
 import com.kamal.kanna.core.Entry
 import com.kamal.kanna.core.Kind
 import com.kamal.kanna.core.Priority
@@ -13,7 +14,7 @@ import com.kamal.kanna.core.Status
 import com.kamal.kanna.core.Store
 
 /** All data lives in this SQLite file on the phone. Nothing is sent anywhere. */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", null, 2), Store {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", null, 3), Store {
 
     companion object {
         @Volatile private var inst: Db? = null
@@ -33,10 +34,50 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
         db.execSQL("CREATE INDEX idx_entries_open ON entries(open)")
         db.execSQL("CREATE INDEX idx_entries_created ON entries(created)")
         createEvents(db)
+        createClips(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createEvents(db)
+        if (oldVersion < 3) createClips(db)
+    }
+
+    private fun createClips(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, project_id INTEGER, stream TEXT, path TEXT NOT NULL, title TEXT NOT NULL, play_at INTEGER, played INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)")
+    }
+
+    override fun clips(kind: String): List<Clip> =
+        readableDatabase.rawQuery("SELECT * FROM clips WHERE kind=? ORDER BY created", arrayOf(kind)).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val pi = c.getColumnIndexOrThrow("project_id"); val si = c.getColumnIndexOrThrow("stream"); val ai = c.getColumnIndexOrThrow("play_at")
+                    add(Clip(c.getLong(c.getColumnIndexOrThrow("id")), c.getString(c.getColumnIndexOrThrow("kind")),
+                        if (c.isNull(pi)) null else c.getLong(pi), if (c.isNull(si)) null else c.getString(si),
+                        c.getString(c.getColumnIndexOrThrow("path")), c.getString(c.getColumnIndexOrThrow("title")),
+                        if (c.isNull(ai)) null else c.getLong(ai), c.getInt(c.getColumnIndexOrThrow("played")) == 1,
+                        c.getLong(c.getColumnIndexOrThrow("created"))))
+                }
+            }
+        }
+
+    fun clip(id: Long): Clip? = (clips("SLAP") + clips("TALK")).firstOrNull { it.id == id }
+
+    fun saveClip(k: Clip): Clip {
+        val v = ContentValues().apply {
+            put("kind", k.kind)
+            if (k.projectId == null) putNull("project_id") else put("project_id", k.projectId)
+            if (k.stream == null) putNull("stream") else put("stream", k.stream)
+            put("path", k.path); put("title", k.title)
+            if (k.playAt == null) putNull("play_at") else put("play_at", k.playAt)
+            put("played", if (k.played) 1 else 0); put("created", k.created)
+        }
+        return if (k.id == 0L) k.copy(id = writableDatabase.insert("clips", null, v))
+        else { writableDatabase.update("clips", v, "id=?", arrayOf(k.id.toString())); k }
+    }
+
+    fun deleteClip(id: Long) {
+        clip(id)?.let { runCatching { java.io.File(it.path).delete() } }
+        writableDatabase.delete("clips", "id=?", arrayOf(id.toString()))
     }
 
     private fun createEvents(db: SQLiteDatabase) {

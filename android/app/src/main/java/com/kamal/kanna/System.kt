@@ -57,6 +57,21 @@ object Notifs {
             .setContentIntent(openApp(ctx))
             .build()
 
+    /** Quiet mode: what Kanna would have said, as a silent notification. */
+    fun quietText(ctx: Context, text: String, id: Int = 60) {
+        Bus.log("(quiet) $text")
+        val n = NotificationCompat.Builder(ctx, CH_BRIEF)
+            .setSmallIcon(R.drawable.ic_kanna)
+            .setContentTitle("Kanna")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setSilent(true)
+            .setAutoCancel(true)
+            .setContentIntent(openApp(ctx))
+            .build()
+        runCatching { ctx.sys<NotificationManager>().notify(id, n) }
+    }
+
     fun alert(ctx: Context, id: Int, title: String, text: String, autostart: Boolean = false) {
         val n = NotificationCompat.Builder(ctx, CH_ALERT)
             .setSmallIcon(R.drawable.ic_kanna)
@@ -74,6 +89,7 @@ object Scheduler {
     const val ACTION_MORNING = "com.kamal.kanna.MORNING"
     const val ACTION_EVENING = "com.kamal.kanna.EVENING"
     const val ACTION_REMINDER = "com.kamal.kanna.REMINDER"
+    const val ACTION_TALK = "com.kamal.kanna.TALK"
     private const val REQ_MORNING = 1
     private const val REQ_EVENING = 2
 
@@ -94,6 +110,17 @@ object Scheduler {
         for (old in prefs.scheduledReminderIds - ids) cancel(ctx, reqFor(old.toLong()), ACTION_REMINDER)
         for (e in due) set(ctx, reqFor(e.id), e.dueAt!!, ACTION_REMINDER, e.id)
         prefs.scheduledReminderIds = ids
+    }
+
+    /** "Future me" self talks: one exact alarm each. */
+    fun rescheduleTalks(ctx: Context) {
+        val prefs = Prefs(ctx)
+        val now = System.currentTimeMillis()
+        val due = Db.get(ctx).clips("TALK").filter { !it.played && (it.playAt ?: 0) > now }
+        val ids = due.map { it.id.toString() }.toSet()
+        for (old in prefs.scheduledTalkIds - ids) cancel(ctx, 200_000 + (old.toLong() % 100_000).toInt(), ACTION_TALK)
+        for (c in due) set(ctx, 200_000 + (c.id % 100_000).toInt(), c.playAt!!, ACTION_TALK, c.id)
+        prefs.scheduledTalkIds = ids
     }
 
     fun retryLater(ctx: Context, action: String, id: Long, attempt: Int) {
@@ -140,6 +167,7 @@ class AlarmReceiver : BroadcastReceiver() {
             Scheduler.ACTION_MORNING -> { BriefService.brief(ctx, BriefKind.MORNING, attempt); if (attempt == 0) Scheduler.scheduleDaily(ctx) }
             Scheduler.ACTION_EVENING -> { BriefService.brief(ctx, BriefKind.EVENING, attempt); if (attempt == 0) Scheduler.scheduleDaily(ctx) }
             Scheduler.ACTION_REMINDER -> BriefService.reminder(ctx, i.getLongExtra("id", -1), attempt)
+            Scheduler.ACTION_TALK -> BriefService.talk(ctx, i.getLongExtra("id", -1))
         }
     }
 }
@@ -148,6 +176,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         Scheduler.scheduleDaily(ctx)
         Scheduler.rescheduleReminders(ctx)
+        Scheduler.rescheduleTalks(ctx)
         // Android does not let an app start its microphone service at boot, so ask for one tap.
         if (Prefs(ctx).enabled) {
             Notifs.channels(ctx)

@@ -10,6 +10,19 @@ import java.util.Locale
 sealed interface BriefItem {
     data class Say(val text: String) : BriefItem
     data class Play(val path: String) : BriefItem
+    /** Play one of Kamal's own slap clips for this item (the player picks the clip and the volume). */
+    data class Slap(val entryId: Long, val projectId: Long?, val stream: String?) : BriefItem
+}
+
+/** Your own voice, chosen for the item: a clip for its project, else its stream, else a general one. */
+object SlapPicker {
+    fun pick(clips: List<Clip>, projectId: Long?, stream: String?): Clip? =
+        clips.filter { it.kind == "SLAP" }.let { all ->
+            all.lastOrNull { projectId != null && it.projectId == projectId }
+                ?: all.lastOrNull { stream != null && it.projectId == null && it.stream.equals(stream, true) }
+                ?: all.lastOrNull { it.projectId == null && it.stream == null }
+                ?: all.lastOrNull()
+        }
 }
 
 /** Builds the spoken morning brief and evening wrap, including progress-coach nudges. */
@@ -18,7 +31,50 @@ class Briefs(
     private val nudges: NudgeMemory,
     private val userName: String = "Kamal",
     private val zone: ZoneId = ZoneId.systemDefault(),
+    private val slapOn: Boolean = false,
 ) {
+    /**
+     * Slap Me triggers: slipped twice, missed reminder, high-priority overdue, same nudge ignored 3 times.
+     * Each item is slapped at most once a day, at most 2 per brief.
+     */
+    fun slaps(nowMs: Long, evening: Boolean): List<Pair<Entry, String>> {
+        if (!slapOn) return emptyList()
+        val now = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+        val dayStart = ms(now.toLocalDate().atStartOfDay(zone))
+        val dayEnd = ms(now.toLocalDate().plusDays(1).atStartOfDay(zone))
+        val projects = store.projects().associateBy { it.id }
+        val out = mutableListOf<Pair<Entry, String>>()
+        for (e in store.openEntries()) {
+            if (e.kind !in setOf(Kind.TASK, Kind.REMINDER, Kind.BLOCKER)) continue
+            val p = projects[e.projectId]
+            if (p != null && (p.parked || p.status == Status.DONE)) continue
+            val overdueDays = e.dueAt?.let { if (it < dayStart) ((dayStart - it) / DAY).toInt() + 1 else 0 } ?: 0
+            val highPrio = e.priority == Priority.HIGH || p?.priority == Priority.HIGH
+            val reason = when {
+                e.missedCount >= 2 || overdueDays >= 2 -> "has slipped again"
+                evening && e.kind == Kind.REMINDER && e.dueAt != null && e.dueAt < dayEnd && (!e.hasTime || e.dueAt <= nowMs) -> "was missed today"
+                highPrio && overdueDays >= 1 -> "is high priority and overdue"
+                nudges.count("slip:${e.id}") >= 3 || nudges.count("block:${e.id}") >= 3 -> "keeps getting ignored"
+                else -> null
+            } ?: continue
+            val key = "slapped:${e.id}:${now.toLocalDate()}"
+            if (nudges.lastShown(key) > 0) continue
+            out += e to reason
+        }
+        return out.sortedBy { it.first.priority.ordinal }.take(2).onEach { (e, _) ->
+            nudges.mark("slapped:${e.id}:${now.toLocalDate()}", nowMs)
+            store.logEvent("slap", e.id, e.projectId, nowMs)
+        }
+    }
+
+    private fun slapItems(nowMs: Long, evening: Boolean): List<BriefItem> {
+        val projects = store.projects().associateBy { it.id }
+        return slaps(nowMs, evening).flatMap { (e, why) ->
+            listOf(BriefItem.Slap(e.id, e.projectId, projects[e.projectId]?.stream),
+                BriefItem.Say("${Actions.short(e.text)} $why."))
+        }
+    }
+
     private fun ms(z: ZonedDateTime) = z.toInstant().toEpochMilli()
 
     fun morning(nowMs: Long = System.currentTimeMillis(), brain: BrainView? = null): List<BriefItem> {
@@ -64,6 +120,7 @@ class Briefs(
         val risky = live.filter { it.status == Status.AT_RISK || it.status == Status.BLOCKED }
         if (risky.isNotEmpty()) out += BriefItem.Say("Watch: " + risky.joinToString(", ") { "${it.name} is ${Actions.statusWords(it.status)}" } + ".")
 
+        out += slapItems(nowMs, evening = false)
         val brainNudges = plan?.nudges?.filter { it.isNotBlank() }?.take(2).orEmpty()
         out += (brainNudges.ifEmpty { coach(nowMs, morning = true) }).map { BriefItem.Say(it) }
         out += BriefItem.Say("Have a good day.")
@@ -121,6 +178,7 @@ class Briefs(
 
         if (now.dayOfWeek == DayOfWeek.SUNDAY) out += weekly(nowMs, live)
 
+        out += slapItems(nowMs, evening = true)
         out += coach(nowMs, morning = false).map { BriefItem.Say(it) }
         out += BriefItem.Say("Anything to add?")
         return out

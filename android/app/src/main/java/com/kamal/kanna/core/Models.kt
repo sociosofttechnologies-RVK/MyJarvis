@@ -46,7 +46,21 @@ interface Store {
     fun lastEntryFor(projectId: Long): Entry?
     /** Behaviour log the PC brain learns from (created, done, snoozed, missed, nudge…). */
     fun logEvent(type: String, entryId: Long?, projectId: Long?, at: Long, info: String = "") {}
+    fun clips(kind: String): List<Clip> = emptyList()
 }
+
+/** Your own recorded voice: SLAP clips (wake-up calls) and TALK clips (self talk). Never sent to the PC. */
+data class Clip(
+    val id: Long = 0L,
+    val kind: String,              // "SLAP" or "TALK"
+    val projectId: Long? = null,   // slap for one project
+    val stream: String? = null,    // or for a whole stream (Personal, Work)
+    val path: String,
+    val title: String,
+    val playAt: Long? = null,      // TALK: "Future me" time
+    val played: Boolean = false,
+    val created: Long = 0L,
+)
 
 /** What the PC brain last sent: tomorrow's plan and its nudges. */
 data class BrainView(val planDate: String, val planSpoken: String, val nudges: List<String>)
@@ -69,6 +83,8 @@ class InMemoryStore : Store {
     override fun entriesSince(ts: Long) = es.filter { it.created >= ts }
     override fun lastEntryFor(projectId: Long) = es.filter { it.projectId == projectId }.maxByOrNull { it.created }
     val events = mutableListOf<String>()
+    val clipList = mutableListOf<Clip>()
+    override fun clips(kind: String) = clipList.filter { it.kind == kind }
     override fun logEvent(type: String, entryId: Long?, projectId: Long?, at: Long, info: String) { events += "$type:${entryId ?: ""}:${projectId ?: ""}" }
 }
 
@@ -76,10 +92,14 @@ class InMemoryStore : Store {
 interface NudgeMemory {
     fun lastShown(key: String): Long
     fun mark(key: String, at: Long)
+    /** How many times this nudge has been given (for "ignored 3 times"). */
+    fun count(key: String): Int = 0
 }
 
 class MapNudgeMemory : NudgeMemory {
     private val m = mutableMapOf<String, Long>()
+    private val n = mutableMapOf<String, Int>()
     override fun lastShown(key: String) = m[key] ?: 0L
-    override fun mark(key: String, at: Long) { m[key] = at }
+    override fun mark(key: String, at: Long) { m[key] = at; n[key] = (n[key] ?: 0) + 1 }
+    override fun count(key: String) = n[key] ?: 0
 }

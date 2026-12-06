@@ -16,6 +16,10 @@ sealed interface Cmd {
     data class Note(val rest: String) : Cmd
     data class Correct(val wrong: String, val right: String) : Cmd
     data class Log(val text: String) : Cmd
+    data class SelfTalk(val rest: String) : Cmd
+    data class PlayTalk(val rest: String) : Cmd
+    data class RecordSlap(val target: String) : Cmd
+    data class SetMode(val key: String, val value: String) : Cmd
     /** Needs the PC brain: learned | plan | now | why | teach | question */
     data class Brain(val kind: String, val text: String) : Cmd
 }
@@ -29,6 +33,29 @@ object Parser {
         "high", "top", "urgent", "important" -> Priority.HIGH
         "low" -> Priority.LOW
         else -> Priority.MEDIUM
+    }
+
+    private fun modes(t: String): Cmd? {
+        Regex("^(?:start\\s+)?(?:self talk|self-talk|selftalk|talk to myself|let me talk to myself|talk to me)\\b(.*)$").find(t)?.let {
+            return Cmd.SelfTalk(it.groupValues[1].trim())
+        }
+        Regex("^(?:play|replay)\\s+(?:back\\s+)?(?:my\\s+)?(?:last\\s+|latest\\s+)?(?:self\\s+)?talks?\\b(.*)$").find(t)?.let {
+            return Cmd.PlayTalk(it.groupValues[1].trim())
+        }
+        Regex("^(?:record|save|make)\\s+(?:a\\s+|my\\s+)?slap(?:\\s+message|\\s+clip)?(?:\\s+for\\s+(.+))?$").find(t)?.let {
+            return Cmd.RecordSlap(it.groupValues[1].trim())
+        }
+        Regex("^(?:turn\\s+|switch\\s+)?slap(?:\\s+me)?(?:\\s+mode)?\\s+(on|off)$").find(t)?.let { return Cmd.SetMode("slap", it.groupValues[1]) }
+        Regex("^(?:turn|switch)\\s+(on|off)\\s+slap(?:\\s+me)?(?:\\s+mode)?$").find(t)?.let { return Cmd.SetMode("slap", it.groupValues[1]) }
+        Regex("^(?:make\\s+|set\\s+)?slap(?:\\s+me)?(?:\\s+level|\\s+intensity|\\s+mode)?(?:\\s+to)?\\s+(gentle|firm|hard|slap|strong|soft)$").find(t)?.let {
+            val v = when (it.groupValues[1]) { "gentle", "soft" -> "gentle"; "firm" -> "firm"; else -> "slap" }
+            return Cmd.SetMode("slapLevel", v)
+        }
+        Regex("^(?:turn\\s+|switch\\s+)?(?:quiet|silent)\\s+mode\\s+(on|off)$").find(t)?.let { return Cmd.SetMode("quiet", it.groupValues[1]) }
+        Regex("^(?:turn|switch)\\s+(on|off)\\s+(?:quiet|silent)\\s+mode$").find(t)?.let { return Cmd.SetMode("quiet", it.groupValues[1]) }
+        if (Regex("^(go quiet|go silent|quiet mode|silent mode|don't speak|dont speak|pesaadha|pesadhe)$").matches(t)) return Cmd.SetMode("quiet", "on")
+        if (Regex("^(speak again|you can speak|talk again|quiet mode off|pesu)$").matches(t)) return Cmd.SetMode("quiet", "off")
+        return null
     }
 
     private fun brain(t: String): Cmd.Brain? {
@@ -55,6 +82,7 @@ object Parser {
         if (Regex("^(stop|podhum|pothum|quiet|be quiet|shut up|enough|cancel|never ?mind|no|nope|nothing|no thanks|no thank you|illa|onnum illa|onnumilla|that's all|that's it|thats it|that is all|good night|bye)$").matches(t)) return Cmd.Stop
         if (Regex("^(undo|undo that|cancel that|delete that|remove that|scratch that|venam|vendam)$").matches(t)) return Cmd.Undo
 
+        modes(t)?.let { return it }
         brain(t)?.let { return it }
 
         Regex("^not\\s+(.+?)\\s+(?:it's\\s+|its\\s+|it is\\s+)?(.+)$").find(t)?.let {

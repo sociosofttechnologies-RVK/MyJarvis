@@ -138,4 +138,59 @@ class CoreLogicTest {
         assertTrue(store.events.any { it.startsWith("created:") })
         assertTrue(store.events.any { it.startsWith("done:") })
     }
+
+    @Test fun selfTalkCommands() {
+        val mirror = say("self talk")
+        assertEquals(Follow.RecordTalk(null), mirror.follow)
+        val future = say("talk to me tomorrow at 7 am")
+        val f = future.follow as Follow.RecordTalk
+        assertEquals(at(6, 7), f.playAt)
+        assertTrue(future.say, future.say.contains("tomorrow, 7 am"))
+        val dayOnly = say("self talk for Monday")
+        assertEquals(at(7, 7), (dayOnly.follow as Follow.RecordTalk).playAt) // a day alone means 7 am
+        assertEquals(Follow.PlayTalk("from yesterday"), say("play my talk from yesterday").follow)
+        assertEquals(Follow.PlayTalk(""), say("play my last talk").follow)
+    }
+
+    @Test fun slapAndQuietCommands() {
+        val r = say("record a slap for Malari")
+        val f = r.follow as Follow.RecordSlap
+        assertEquals("Malari", f.label)
+        assertTrue(f.projectId != null)
+        assertEquals("Personal", (say("record a slap for personal").follow as Follow.RecordSlap).stream)
+        assertEquals("anything", (say("record a slap").follow as Follow.RecordSlap).label)
+        assertEquals(Follow.SetPref("slap", "off"), say("slap me mode off").follow)
+        assertEquals(Follow.SetPref("slapLevel", "slap"), say("slap level hard").follow)
+        assertEquals(Follow.SetPref("quiet", "on"), say("go quiet").follow)
+        assertEquals(Follow.SetPref("quiet", "off"), say("quiet mode off").follow)
+        assertTrue(Parser.parse("be quiet") is Cmd.Stop)   // stop talking now, not a mode
+    }
+
+    @Test fun slapTriggersOncePerDay() {
+        say("Remind me tomorrow to call the plumber")          // due Sun 6 Dec
+        val mem = MapNudgeMemory()
+        val b = Briefs(store, mem, "Kamal", zone, slapOn = true)
+        // Sunday evening, still open -> missed today -> slap
+        val wrap = b.evening(at(6, 21))
+        assertTrue(wrap.any { it is BriefItem.Slap })
+        assertTrue(wrap.any { it is BriefItem.Say && it.text == "Call the plumber was missed today." })
+        // same day again: no second slap
+        assertTrue(b.evening(at(6, 21, 30)).none { it is BriefItem.Slap })
+        // Tuesday morning: overdue 2 days -> slipped again
+        val tue = b.morning(at(8, 8, 30))
+        assertTrue(tue.any { it is BriefItem.Say && it.text == "Call the plumber has slipped again." })
+        // slap mode off: nothing
+        assertTrue(Briefs(store, MapNudgeMemory(), "Kamal", zone, slapOn = false).evening(at(6, 21)).none { it is BriefItem.Slap })
+    }
+
+    @Test fun slapPickerPrefersProjectThenStreamThenGeneral() {
+        val general = Clip(1, "SLAP", path = "g.wav", title = "g")
+        val personal = Clip(2, "SLAP", stream = "Personal", path = "p.wav", title = "p")
+        val malari = Clip(3, "SLAP", projectId = 1, path = "m.wav", title = "m")
+        val all = listOf(general, personal, malari)
+        assertEquals(malari, SlapPicker.pick(all, 1, "Work"))
+        assertEquals(personal, SlapPicker.pick(all, 3, "Personal"))
+        assertEquals(general, SlapPicker.pick(all, 2, "Work"))
+        assertEquals(null, SlapPicker.pick(emptyList(), 1, "Work"))
+    }
 }

@@ -14,6 +14,11 @@ sealed interface Follow {
     data object ListenAgain : Follow
     data object Silence : Follow
     data class AskBrain(val kind: String, val text: String) : Follow
+    /** Record self talk. playAt null = Mirror (play straight back); else Future me. */
+    data class RecordTalk(val playAt: Long?) : Follow
+    data class PlayTalk(val selector: String) : Follow
+    data class RecordSlap(val projectId: Long?, val stream: String?, val label: String) : Follow
+    data class SetPref(val key: String, val value: String) : Follow
 }
 
 data class Reply(
@@ -55,7 +60,38 @@ class Actions(private val store: Store, private val zone: ZoneId = ZoneId.system
             is Cmd.Correct -> correct(c)
             is Cmd.Log -> log(c.text, now, nowMs)
             is Cmd.Brain -> Reply("", Follow.AskBrain(c.kind, c.text))
+            is Cmd.SelfTalk -> selfTalk(c, now)
+            is Cmd.PlayTalk -> Reply("", Follow.PlayTalk(c.rest))
+            is Cmd.RecordSlap -> recordSlap(c)
+            is Cmd.SetMode -> setMode(c)
         }
+    }
+
+    private fun selfTalk(c: Cmd.SelfTalk, now: ZonedDateTime): Reply {
+        val rest = c.rest.replace(Regex("^(mode|for|at|on)\\s+"), "")
+        val tr = if (rest.isBlank()) null else TimeParser.parse(rest, now)
+        val at = tr?.due?.let { d -> if (tr.hasTime) d else d.withHour(7).withMinute(0) } // a day without a time: 7 am
+        return if (at != null && at.isAfter(now)) {
+            val ms = at.toInstant().toEpochMilli()
+            Reply("Go ahead, I'm listening. I'll play it back ${whenWords(ms, true, now)}.", Follow.RecordTalk(ms))
+        } else Reply("Go ahead, I'm listening. Pause when you're done.", Follow.RecordTalk(null))
+    }
+
+    private fun recordSlap(c: Cmd.RecordSlap): Reply {
+        val target = c.target.replace(Regex("\\b(the|project|stream)\\b"), "").trim()
+        if (target.isBlank()) return Reply("Say your slap after the beep. It's for anything that slips.", Follow.RecordSlap(null, null, "anything"))
+        projectFrom(target)?.let { return Reply("Say your slap for ${it.name} after the beep.", Follow.RecordSlap(it.id, null, it.name)) }
+        val streams = store.projects().map { it.stream }.distinct()
+        streams.firstOrNull { TextUtil.similar(target, it.lowercase()) || target.contains(it.lowercase()) }?.let {
+            return Reply("Say your slap for $it after the beep.", Follow.RecordSlap(null, it, it))
+        }
+        return Reply("I don't know $target. Say your slap after the beep and I'll use it for everything.", Follow.RecordSlap(null, null, "anything"))
+    }
+
+    private fun setMode(c: Cmd.SetMode): Reply = when (c.key) {
+        "slap" -> Reply(if (c.value == "on") "Slap Me mode on. Your own voice will push you." else "Slap Me mode off.", Follow.SetPref("slap", c.value))
+        "slapLevel" -> Reply("Slap level set to ${c.value}.", Follow.SetPref("slapLevel", c.value))
+        else -> Reply(if (c.value == "on") "Quiet mode on. I'll show instead of speaking." else "Quiet mode off. I'll speak again.", Follow.SetPref("quiet", c.value))
     }
 
     /** True when the rules would only drop this sentence into the Inbox: worth asking the PC brain to understand it. */
