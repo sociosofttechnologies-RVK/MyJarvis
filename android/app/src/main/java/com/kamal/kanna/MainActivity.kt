@@ -86,6 +86,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Crash.install(this)
         prefs = Prefs(this)
         Notifs.channels(this)
         Scheduler.scheduleDaily(this)
@@ -701,6 +702,17 @@ class MainActivity : Activity() {
             add(button("Sync now") { client.syncAsync { ok -> Bus.log(if (ok) "Sync done" else "Sync failed: PC brain not reachable") } }, 1f)
         })
 
+        Crash.last()?.let { report ->
+            add(h2("Last problem"))
+            add(tv(report.lineSequence().take(12).joinToString("\n"), 11f, RED_TEXT).apply { typeface = Typeface.MONOSPACE })
+            add(row().apply {
+                add(button("Copy for Claude") {
+                    sys<android.content.ClipboardManager>().setPrimaryClip(android.content.ClipData.newPlainText("Kanna crash", report))
+                    Bus.log("Problem report copied")
+                }, 1f)
+                add(button("Clear") { Crash.clear(); render() }, 1f)
+            })
+        }
         add(h2("What Kanna heard and said"))
         add(tv(Bus.logs().take(40).joinToString("\n"), 12f, MUTED).apply { typeface = Typeface.MONOSPACE })
     }

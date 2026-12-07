@@ -80,6 +80,7 @@ class KannaService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Crash.install(this)
         instance = this
         Notifs.channels(this)
         goForeground("Starting…")

@@ -49,9 +49,14 @@ class CommandListener(private val ctx: Context, private val prefs: Prefs) {
 
     private fun online(): Boolean {
         if (!prefs.onlineSpeech) return false
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (e: Exception) {
+            // Can't tell (e.g. no network-state permission): let Google decide; it falls back to offline itself.
+            Bus.log("Network check failed: ${e.javaClass.simpleName}"); true
+        }
     }
 
     private fun recogniser(): SpeechRecognizer? {
@@ -75,6 +80,7 @@ class CommandListener(private val ctx: Context, private val prefs: Prefs) {
 
         fun attempt() {
             if (id != session || delivered) return
+            try {
             val r = recogniser() ?: return fail("couldn't start the speech service")
             val useOnline = forceOnline || (!forceOffline && online())
             var heard = false
@@ -146,6 +152,10 @@ class CommandListener(private val ctx: Context, private val prefs: Prefs) {
             })
             started = System.currentTimeMillis()
             try { r.startListening(intent) } catch (e: Exception) { destroy(); fail("couldn't start listening") }
+            } catch (e: Exception) {
+                // Any surprise while starting the mic becomes a spoken reason, never a crash.
+                Crash.note(e); destroy(); fail("something went wrong starting the mic (${e.javaClass.simpleName})")
+            }
         }
         attempt()
     }
