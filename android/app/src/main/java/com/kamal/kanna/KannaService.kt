@@ -20,6 +20,7 @@ import com.kamal.kanna.core.BriefItem
 import com.kamal.kanna.core.BriefKind
 import com.kamal.kanna.core.Briefs
 import com.kamal.kanna.core.Clip
+import com.kamal.kanna.core.ClipItem
 import com.kamal.kanna.core.Follow
 import com.kamal.kanna.core.Reply
 import java.io.File
@@ -40,6 +41,8 @@ class KannaService : Service() {
         const val EXTRA_TAGS = "tags"
         /** Speak a comment on a reminder (Voice button on the reminder notification). */
         const val ACTION_COMMENT = "com.kamal.kanna.COMMENT"
+        /** Text heard by Google's voice box (title extra), to act on as if spoken here. */
+        const val ACTION_TEXT = "com.kamal.kanna.TEXT"
         @Volatile var instance: KannaService? = null
             private set
 
@@ -109,6 +112,15 @@ class KannaService : Service() {
                     say("What's your comment?") { beep(); main.postDelayed({ listenOnce() }, 250) }
                 }
             }
+            ACTION_TEXT -> {
+                val text = intent?.getStringExtra(EXTRA_TITLE)?.trim().orEmpty()
+                val rid = intent?.getLongExtra(Notifs.EXTRA_REMINDER, -1L) ?: -1L
+                main.post {
+                    if (busy || holds > 0 || text.isEmpty()) { if (!busy) idle(); return@post }
+                    busy = true; commentFor = rid.takeIf { it > 0 }
+                    handle(text)
+                }
+            }
             ACTION_TAP_STOP -> main.post { tapStop() }
             ACTION_STOP -> stopSelf()
             else -> main.post { if (!busy) idle() }
@@ -167,16 +179,36 @@ class KannaService : Service() {
         }
     }
 
+    /** Listen for one command. You get up to 8 seconds to start talking; tap the mic to finish early. */
     private fun listenOnce(onSilence: String = "I didn't catch that.") {
+        if (prefs.voicePopup) { usePopup(); return }
         status("Listening…")
         LiveMic.set(LiveMic.Mode.LISTENING, "command")
         listener.listen { text ->
-            if (text.isNullOrBlank()) {
-                commentFor = null
-                LiveMic.set(LiveMic.Mode.IDLE)
-                if (onSilence.isEmpty()) idle() else say(onSilence) { idle() }
-            } else handle(text)
+            when {
+                !text.isNullOrBlank() -> handle(text)
+                listener.fatal -> {
+                    // The phone's speech engine can't be used: switch to Google's voice box from now on.
+                    Bus.log("Speech engine not usable: ${listener.reason}. Switching to Google's voice box (Setup → Voice input to change).")
+                    prefs.voicePopup = true
+                    LiveMic.set(LiveMic.Mode.IDLE)
+                    say("My listener isn't working on this phone, so I'll open Google's voice box.") { usePopup() }
+                }
+                else -> {
+                    commentFor = null
+                    LiveMic.set(LiveMic.Mode.IDLE)
+                    if (onSilence.isEmpty()) idle() else say(onSilence) { idle() }
+                }
+            }
         }
+    }
+
+    /** Ask the screen to open Google's voice box; what it hears comes back as ACTION_TEXT. */
+    private fun usePopup() {
+        val rid = commentFor
+        commentFor = null
+        idle()
+        VoicePopup.ask(rid)
     }
 
     private fun handle(text: String) {
@@ -209,7 +241,7 @@ class KannaService : Service() {
             is Follow.ListenAgain -> say(r.say) { listenOnce() }
             is Follow.AskBrain -> askBrain(f.kind, f.text)
             is Follow.RecordTalk -> say(r.say) { talkTitle = null; talkTags = ""; recordTalk(f.playAt) }
-            is Follow.PlayTalk -> playTalk(f.selector)
+            is Follow.PlayClips -> playClips(r.say, f.clips)
             is Follow.RecordSlap -> say(r.say) { recordSlap(f.projectId, f.stream, f.label) }
             is Follow.SetPref -> say(r.say) { applyPref(f.key, f.value); idle() }
             is Follow.Silence, null -> say(r.say) { idle() }
@@ -230,6 +262,7 @@ class KannaService : Service() {
                 "plan" -> brain.view()?.planSpoken?.takeIf { it.isNotBlank() }?.let { "From this morning's plan: $it" }
                     ?: "I can't reach the home PC. Your open items are in the morning brief."
                 "now" -> brain.topReason()?.let { "From my last check: $it" } ?: "I can't reach the home PC right now."
+                "question" -> actions.localAnswer(text) ?: "I need the home PC for that. Ask me again when you're home."
                 else -> "I need the home PC for that. Ask me again when you're home."
             }
             Bus.log("Kanna: $say")
@@ -313,21 +346,17 @@ class KannaService : Service() {
         }, 450)
     }
 
-    private fun playTalk(selector: String) {
-        val talks = db.clips("TALK")
-        val zone = java.time.ZoneId.systemDefault()
-        val today = java.time.LocalDate.now(zone)
-        fun day(c: Clip) = java.time.Instant.ofEpochMilli(c.created).atZone(zone).toLocalDate()
-        val pick = when {
-            selector.contains("yesterday") -> talks.lastOrNull { day(it) == today.minusDays(1) }
-            selector.contains("today") -> talks.lastOrNull { day(it) == today }
-            else -> talks.lastOrNull()
+    /** Your own recordings (self talks or slaps) asked for by voice: say each name, then play it. */
+    private fun playClips(intro: String, clips: List<ClipItem>) {
+        val ok = clips.filter { File(it.path).exists() }
+        if (ok.isEmpty()) { say(intro.ifBlank { "" } + " I couldn't find that recording on the phone.") { idle() }; return }
+        if (!QuietState.canSpeak(this)) { say("Quiet mode is on. Connect earphones to hear it.") { idle() }; return }
+        fun step(i: Int) {
+            if (i >= ok.size) { idle(); return }
+            val c = ok[i]
+            say(c.name) { LiveMic.set(LiveMic.Mode.SPEAKING); speaker.play(c.path) { step(i + 1) } }
         }
-        when {
-            pick == null -> say("No talk found. Say: self talk.") { idle() }
-            !QuietState.canSpeak(this) -> say("Quiet mode is on. Connect earphones to hear your talk.") { idle() }
-            else -> { LiveMic.set(LiveMic.Mode.SPEAKING); speaker.speak(pick.title.removePrefix("Talk · ")) { speaker.play(pick.path) { idle() } } }
-        }
+        say(intro) { step(0) }
     }
 
     private fun recordSlap(projectId: Long?, stream: String?, label: String) {

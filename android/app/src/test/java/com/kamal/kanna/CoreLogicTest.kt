@@ -170,8 +170,9 @@ class CoreLogicTest {
         assertTrue(future.say, future.say.contains("tomorrow, 7 am"))
         val dayOnly = say("self talk for Monday")
         assertEquals(at(7, 7), (dayOnly.follow as Follow.RecordTalk).playAt) // a day alone means 7 am
-        assertEquals(Follow.PlayTalk("from yesterday"), say("play my talk from yesterday").follow)
-        assertEquals(Follow.PlayTalk(""), say("play my last talk").follow)
+        assertEquals(Cmd.PlayTalk("from yesterday"), Parser.parse("play my talk from yesterday"))
+        assertEquals(Cmd.PlayTalk(""), Parser.parse("play my last talk"))
+        assertEquals("You have no self talks yet. Say: self talk.", say("play my last talk").say)
     }
 
     @Test fun slapAndQuietCommands() {
@@ -214,5 +215,72 @@ class CoreLogicTest {
         assertEquals(personal, SlapPicker.pick(all, 3, "Personal"))
         assertEquals(general, SlapPicker.pick(all, 2, "Work"))
         assertEquals(null, SlapPicker.pick(emptyList(), 1, "Work"))
+    }
+
+    // ---------- reading back by voice ----------
+
+    private fun talk(title: String, d: Int, h: Int, vararg tags: String) =
+        store.clipList.add(Clip(store.clipList.size + 1L, "TALK", path = "$title.wav", title = title, created = at(d, h), tags = tags.toList()))
+
+    @Test fun talksArePickedByTagDayOrTitle() {
+        now = at(7, 18) // Monday 7 Dec
+        talk("Talk · Sat 5 Dec, 9:00 AM", 5, 9, "Ideas")
+        talk("Malari pricing thoughts", 6, 10, "Work")
+        talk("Gratitude list", 6, 22, "Gratitude")
+        talk("Morning plan", 7, 8, "Work", "Plans")
+        fun play(s: String) = (say(s).follow as Follow.PlayClips).clips.map { it.path }
+        assertEquals(listOf("Morning plan.wav"), play("play my last talk"))
+        assertEquals(listOf("Morning plan.wav", "Malari pricing thoughts.wav"), play("play my work talks"))
+        assertEquals(listOf("Gratitude list.wav"), play("play my gratitude talk"))
+        assertEquals(listOf("Malari pricing thoughts.wav"), play("play my talk about malari pricing"))
+        assertEquals(listOf("Gratitude list.wav"), play("play my talk from yesterday"))
+        assertEquals(listOf("Gratitude list.wav", "Malari pricing thoughts.wav"), play("play all my talks from yesterday"))
+        val list = say("list my talks").say
+        assertTrue(list, list.startsWith("4 talks: Morning plan, today; Gratitude list, yesterday"))
+        assertTrue(say("how many talks do I have").say.startsWith("4 talks"))
+        assertTrue(say("play my cricket talk").say.startsWith("No talk matches cricket"))
+        assertEquals("Malari pricing thoughts, yesterday", (say("play talk tagged work from yesterday").follow as Follow.PlayClips).clips[0].name)
+    }
+
+    @Test fun slapsPlayByVoice() {
+        assertEquals("You have no slap clips yet. Say: record a slap.", say("slap me").say)
+        val malari = store.projects().first { it.name == "Malari" }
+        store.clipList.add(Clip(1, "SLAP", path = "general.wav", title = "Slap · anything", created = 1))
+        store.clipList.add(Clip(2, "SLAP", projectId = malari.id, path = "malari.wav", title = "Slap · Malari", created = 2))
+        store.clipList.add(Clip(3, "SLAP", stream = "Personal", path = "personal.wav", title = "Slap · Personal", created = 3))
+        fun play(s: String) = (say(s).follow as Follow.PlayClips).clips.map { it.path }
+        assertEquals(listOf("general.wav"), play("slap me"))
+        assertEquals(listOf("general.wav"), play("play my slap"))
+        assertEquals(listOf("malari.wav"), play("play slap for Malari"))
+        assertEquals(listOf("personal.wav"), play("play slap for home maintenance"))   // Personal stream
+        assertEquals(3, play("play all my slaps").size)
+        assertTrue(say("play slap for cricket").say.startsWith("No slap for cricket"))
+        val list = say("what slaps do I have").say
+        assertTrue(list, list.startsWith("3 slaps:") && list.contains("one for Malari"))
+        assertEquals(Follow.SetPref("slap", "on"), say("slap me mode on").follow)   // still a mode switch
+    }
+
+    @Test fun projectEntriesAreReadOut() {
+        say("Malari, onboarding screens mudinjiruchu")                 // update
+        say("Malari need to start payment integration tomorrow")      // task
+        say("Malari blocked on Razorpay KYC")                          // blocker
+        say("Note for Malari: try Tamil voice prompts")                // note
+        say("Remind me tomorrow to call the plumber about home maintenance")
+        val r = say("read Malari").say
+        assertTrue(r, r.startsWith("Malari, blocked. 2 open: blocked: Blocked on razorpay kyc"))
+        assertTrue(r, r.contains("Start payment integration, tomorrow"))
+        assertTrue(r, r.contains("Latest: today,"))
+        assertTrue(r, r.contains("Onboarding screens") && r.contains("Try tamil voice prompts"))
+        assertEquals(r, say("what's in Malari").say)
+        assertEquals(r, say("Malari enna irukku").say)
+        val notes = say("Malari notes").say
+        assertTrue(notes, notes.startsWith("Malari, blocked. Notes: today, Try tamil voice prompts"))
+        assertTrue(say("read my tasks").say.contains("Malari, Start payment integration"))
+        assertTrue(say("show Personal").say.contains("Call the plumber"))
+        assertEquals("Bharath, high priority. Nothing open or logged in the last two weeks.", say("read Bharath").say)
+        assertTrue(say("read cricket").say.startsWith("I couldn't find cricket"))
+        assertEquals("Task added to Inbox.", say("need to send updates").say)   // not a read: no project named
+        assertTrue(Parser.parse("play morning brief") is Cmd.Brief)
+        assertTrue(actions.localAnswer("how is Malari going", now)!!.startsWith("Malari"))
     }
 }

@@ -16,10 +16,13 @@ sealed interface Follow {
     data class AskBrain(val kind: String, val text: String) : Follow
     /** Record self talk. playAt null = Mirror (play straight back); else Future me. */
     data class RecordTalk(val playAt: Long?) : Follow
-    data class PlayTalk(val selector: String) : Follow
+    /** Speak each clip's name, then play it in your own voice. */
+    data class PlayClips(val clips: List<ClipItem>) : Follow
     data class RecordSlap(val projectId: Long?, val stream: String?, val label: String) : Follow
     data class SetPref(val key: String, val value: String) : Follow
 }
+
+data class ClipItem(val name: String, val path: String)
 
 data class Reply(
     val say: String,
@@ -61,7 +64,9 @@ class Actions(private val store: Store, private val zone: ZoneId = ZoneId.system
             is Cmd.Log -> log(c.text, now, nowMs)
             is Cmd.Brain -> Reply("", Follow.AskBrain(c.kind, c.text))
             is Cmd.SelfTalk -> selfTalk(c, now)
-            is Cmd.PlayTalk -> Reply("", Follow.PlayTalk(c.rest))
+            is Cmd.PlayTalk -> talks(c, now)
+            is Cmd.PlaySlaps -> slaps(c)
+            is Cmd.Read -> read(c, raw, now, nowMs)
             is Cmd.RecordSlap -> recordSlap(c)
             is Cmd.SetMode -> setMode(c)
         }
@@ -339,6 +344,174 @@ class Actions(private val store: Store, private val zone: ZoneId = ZoneId.system
         undo = null
         return Reply(u(), alarmsChanged = true)
     }
+
+    // ---------- reading back: self talks, slaps, project entries ----------
+
+    private val talkFiller = setOf("all", "my", "the", "a", "an", "last", "latest", "about", "on", "of", "for", "from", "with",
+        "tagged", "tag", "tags", "category", "under", "in", "me", "back", "self", "talk", "talks", "journal", "journals",
+        "recording", "recordings", "one", "ones", "do", "did", "i", "have", "is", "are", "there", "that", "called", "named", "titled")
+
+    /** Picks self talks from hints: a tag ("work talks"), a day ("yesterday", "Monday"), or words from the title. Newest first. */
+    fun pickTalks(all: List<Clip>, hint: String, now: ZonedDateTime): List<Clip> {
+        fun day(c: Clip) = Instant.ofEpochMilli(c.created).atZone(zone).toLocalDate()
+        val today = now.toLocalDate()
+        var words = TextUtil.tokens(TextUtil.normalize(hint)).filter { it !in talkFiller }
+        var list = all.sortedByDescending { it.created }
+        // day
+        val dayFilter: ((Clip) -> Boolean)? = when {
+            words.contains("today") || words.contains("innaikku") -> { c -> day(c) == today }
+            words.contains("yesterday") || words.contains("netru") || words.contains("nethu") -> { c -> day(c) == today.minusDays(1) }
+            words.contains("week") -> { c -> !day(c).isBefore(today.minusDays(6)) }
+            else -> java.time.DayOfWeek.values().firstOrNull { d -> words.any { TextUtil.similar(it, d.name.lowercase()) } }?.let { d ->
+                { c: Clip -> day(c).dayOfWeek == d && !day(c).isBefore(today.minusDays(7)) } }
+        }
+        if (dayFilter != null) {
+            list = list.filter(dayFilter)
+            words = words.filter { w -> w !in setOf("today", "innaikku", "yesterday", "netru", "nethu", "week", "this", "past") &&
+                java.time.DayOfWeek.values().none { TextUtil.similar(w, it.name.lowercase()) } }
+        }
+        if (words.isEmpty()) return list
+        // tag
+        val tagged = list.filter { c -> c.tags.any { t -> words.any { w -> TextUtil.similar(w, t.lowercase()) } } }
+        if (tagged.isNotEmpty()) return tagged
+        // title words
+        return list.map { it to TextUtil.overlap(words, TextUtil.significant(TextUtil.normalize(it.title))) }
+            .filter { it.second >= 0.5 }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    private fun talkName(c: Clip, now: ZonedDateTime): String {
+        val d = Instant.ofEpochMilli(c.created).atZone(zone)
+        val title = c.title.takeUnless { it.startsWith("Talk · ") }
+        return listOfNotNull(title, agoWords(d, now)).joinToString(", ")
+    }
+
+    private fun talks(c: Cmd.PlayTalk, now: ZonedDateTime): Reply {
+        val all = store.clips("TALK")
+        if (all.isEmpty()) return Reply("You have no self talks yet. Say: self talk.")
+        val many = c.rest.startsWith("all ") || c.rest == "all"
+        val found = pickTalks(all, c.rest, now)
+        val hint = TextUtil.tokens(TextUtil.normalize(c.rest)).filter { it !in talkFiller }.joinToString(" ")
+        if (found.isEmpty()) return Reply("No talk matches $hint. You have ${all.size} talks. Say: list my talks.")
+        if (c.list) {
+            val names = found.take(8).joinToString("; ") { talkName(it, now) }
+            val more = if (found.size > 8) ". And ${found.size - 8} more" else ""
+            return Reply("${countWords(found.size, "talk")}${if (hint.isNotBlank()) " for $hint" else ""}: $names$more.")
+        }
+        val pick = if (many) found.take(3) else found.take(1)
+        val intro = if (pick.size > 1) "Playing ${pick.size} of ${countWords(found.size, "talk")}." else ""
+        return Reply(intro, Follow.PlayClips(pick.map { ClipItem(talkName(it, now), it.path) }))
+    }
+
+    private fun slapFor(c: Clip): String {
+        val ps = store.projects()
+        return c.projectId?.let { id -> ps.firstOrNull { it.id == id }?.name } ?: c.stream ?: "anything"
+    }
+
+    private fun slaps(c: Cmd.PlaySlaps): Reply {
+        val all = store.clips("SLAP").sortedByDescending { it.created }
+        if (all.isEmpty()) return Reply("You have no slap clips yet. Say: record a slap.")
+        if (c.list) {
+            val groups = all.groupBy { slapFor(it) }.entries.joinToString("; ") { (k, v) -> if (v.size > 1) "${v.size} for $k" else "one for $k" }
+            return Reply("${countWords(all.size, "slap")}: $groups.")
+        }
+        val many = c.target.startsWith("all")
+        val target = c.target.removePrefix("all").replace(Regex("\\b(the|project|stream|my)\\b"), "").trim()
+        var list = all
+        var note = ""
+        if (target.isNotBlank()) {
+            val p = projectFrom(target)
+            val stream = if (p == null) store.projects().map { it.stream }.distinct().firstOrNull { TextUtil.similar(target, it.lowercase()) } else null
+            val match = all.filter { (p != null && it.projectId == p.id) || (stream != null && it.stream.equals(stream, true)) ||
+                (p != null && it.projectId == null && it.stream.equals(p.stream, true)) }
+            if (match.isNotEmpty()) list = match.sortedByDescending { it.projectId != null }
+            else { note = "No slap for $target. "; list = all.filter { it.projectId == null && it.stream == null }.ifEmpty { all } }
+        } else if (!many) list = all.filter { it.projectId == null && it.stream == null }.ifEmpty { all }
+        val pick = if (many) list.take(3) else list.take(1)
+        return Reply(note, Follow.PlayClips(pick.map { ClipItem(if (many) "For ${slapFor(it)}" else "", it.path) }))
+    }
+
+    /** Reads out a project's open items and latest updates; or a stream's, the Inbox's, or one kind across everything. */
+    private fun read(c: Cmd.Read, raw: String, now: ZonedDateTime, nowMs: Long): Reply {
+        val t = TextUtil.normalize(c.target)
+        val tokens = TextUtil.tokens(t)
+        val kindHint: Set<Kind>? = when {
+            Regex("\\bnotes?\\b").containsMatchIn(t) -> setOf(Kind.NOTE)
+            Regex("\\b(updates?|logs?)\\b").containsMatchIn(t) -> setOf(Kind.UPDATE)
+            Regex("\\bblock(ers?|ed)\\b").containsMatchIn(t) -> setOf(Kind.BLOCKER)
+            Regex("\\breminders?\\b").containsMatchIn(t) -> setOf(Kind.REMINDER)
+            Regex("\\b(tasks?|todos?|to dos?)\\b").containsMatchIn(t) -> setOf(Kind.TASK)
+            else -> null
+        }
+        val projects = store.projects()
+        val m = Matcher.findProject(tokens, projects)
+        val stream = if (m == null) projects.map { it.stream }.distinct().firstOrNull { s -> tokens.any { TextUtil.similar(it, s.lowercase()) } } else null
+        val inbox = m == null && stream == null && Regex("\\binbox\\b").containsMatchIn(t)
+        val everything = m == null && stream == null && !inbox && (kindHint != null || Regex("\\b(everything|all|entries|items)\\b").containsMatchIn(t))
+        if (c.soft && m == null && stream == null && !inbox) return log(TextUtil.normalize(raw), now, nowMs)  // "need to send updates"
+        if (m == null && stream == null && !inbox && !everything) {
+            return Reply("I couldn't find ${c.target}. Say a project name, like: read Malari.")
+        }
+        val scope: (Entry) -> Boolean = when {
+            m != null -> { e -> e.projectId == m.project.id }
+            stream != null -> { e -> projects.firstOrNull { it.id == e.projectId }?.stream.equals(stream, true) }
+            inbox -> { e -> e.projectId == null }
+            else -> { _ -> true }
+        }
+        val name = m?.project?.name ?: stream ?: if (inbox) "the Inbox" else "everything"
+        val openKinds = kindHint?.intersect(setOf(Kind.TASK, Kind.REMINDER, Kind.BLOCKER)) ?: setOf(Kind.TASK, Kind.REMINDER, Kind.BLOCKER)
+        val logKinds = kindHint?.intersect(setOf(Kind.UPDATE, Kind.NOTE)) ?: setOf(Kind.UPDATE, Kind.NOTE)
+        val open = store.openEntries().filter { scope(it) && it.kind in openKinds }
+            .sortedWith(compareBy({ it.kind != Kind.BLOCKER }, { it.priority.ordinal }, { it.dueAt ?: Long.MAX_VALUE }))
+        val logs = store.entriesSince(nowMs - 14 * 86_400_000L).filter { scope(it) && it.kind in logKinds }.sortedByDescending { it.created }
+        val parts = mutableListOf<String>()
+        val lead = m?.project?.let { p ->
+            val bits = listOfNotNull(if (p.priority == Priority.HIGH) "high priority" else null,
+                if (p.status != Status.ON_TRACK) statusWords(p.status) else null, if (p.parked) "parked" else null)
+            p.name + if (bits.isNotEmpty()) ", " + bits.joinToString(", ") else ""
+        } ?: name.replaceFirstChar { it.titlecase(Locale.ROOT) }
+        val showProject = m == null && !inbox
+        fun label(e: Entry) = if (showProject) projectName(e.projectId)?.let { "$it, " } ?: "" else ""
+        if (open.isNotEmpty()) {
+            val items = open.take(5).joinToString("; ") { e ->
+                val k = when (e.kind) { Kind.BLOCKER -> "blocked: "; Kind.REMINDER -> "reminder: "; else -> "" }
+                val due = e.dueAt?.let { ", " + whenWords(it, e.hasTime, now) } ?: ""
+                "${label(e)}$k${short(e.text)}$due"
+            }
+            parts += "${open.size} open: $items${if (open.size > 5) ", and ${open.size - 5} more" else ""}"
+        }
+        if (logs.isNotEmpty()) {
+            val n = if (kindHint != null) 5 else 3
+            val items = logs.take(n).joinToString("; ") { e ->
+                "${agoWords(Instant.ofEpochMilli(e.created).atZone(zone), now)}, ${label(e)}${short(e.text)}"
+            }
+            parts += (if (kindHint == setOf(Kind.NOTE)) "Notes" else "Latest") + ": $items"
+        }
+        if (parts.isEmpty()) {
+            val what = kindHint?.joinToString(" or ") { it.name.lowercase() + "s" }
+            return Reply("$lead. " + (if (what != null) "No $what" else "Nothing open or logged") + " in the last two weeks.")
+        }
+        return Reply("$lead. " + parts.joinToString(". ") + ".")
+    }
+
+    /** A spoken summary of a project for a question the PC brain can't answer right now; null if no project is named. */
+    fun localAnswer(question: String, nowMs: Long = System.currentTimeMillis()): String? {
+        val tokens = TextUtil.tokens(TextUtil.normalize(question))
+        if (Matcher.findProject(tokens, store.projects()) == null) return null
+        val now = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+        return read(Cmd.Read(question), question, now, nowMs).say
+    }
+
+    private fun agoWords(d: ZonedDateTime, now: ZonedDateTime): String {
+        val days = ChronoUnit.DAYS.between(d.toLocalDate(), now.toLocalDate())
+        return when {
+            days <= 0L -> "today"
+            days == 1L -> "yesterday"
+            days < 7L -> d.format(DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH))
+            else -> d.format(DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH))
+        }
+    }
+
+    private fun countWords(n: Int, word: String) = if (n == 1) "One $word" else "$n ${word}s"
 
     // ---------- helpers ----------
 

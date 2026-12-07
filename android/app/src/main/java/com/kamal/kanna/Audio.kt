@@ -22,65 +22,140 @@ import kotlin.math.sqrt
 
 private val mainHandler = Handler(Looper.getMainLooper())
 
-/** One spoken command → text, using Android's offline recogniser (on-device where the phone supports it). */
+/**
+ * One spoken command → text, using the phone's speech engine (offline where it can).
+ *
+ * Waits up to [windowMs] for you to start talking: some engines (Realme / Google app) give up
+ * instantly with "no match" before you've said anything, so those early give-ups are retried quietly.
+ * If the engine can't work at all (no engine, no permission, language missing) it tries the next
+ * setup, and finally reports [fatal] so Kanna can use Google's voice popup instead.
+ */
 class CommandListener(private val ctx: Context, private val prefs: Prefs) {
     private var sr: SpeechRecognizer? = null
-    private var tryOnDevice = true
-    /** Last recogniser error code (3 = audio, 9 = no mic permission for the recogniser). */
+    /** 0 = on-device engine, 1 = standard engine + your language, 2 = standard engine + phone's default language. Remembered once one works. */
+    private var stage = -1
+    /** Last recogniser error code (3 audio, 5 client, 6 timeout, 7 no match, 8 busy, 9 no permission, 12/13 language). */
     var lastError = 0
         private set
+    /** True when the speech engine can't be used on this phone; [reason] says why. */
+    var fatal = false
+        private set
+    var reason = ""
+        private set
+    private var userStopped = false
+    private var session = 0
 
-    fun listen(onText: (String?) -> Unit) {
+    private fun firstStage(): Int {
+        if (stage >= 0) return stage
+        return if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)) 0 else 1
+    }
+
+    fun listen(windowMs: Long = 8_000L, onText: (String?) -> Unit) {
         destroy()
-        lastError = 0
-        val onDevice = tryOnDevice && Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
-        val r = try {
-            if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx) else SpeechRecognizer.createSpeechRecognizer(ctx)
-        } catch (e: Exception) {
-            Bus.log("No speech recogniser: ${e.message}"); mainHandler.post { onText(null) }; return
-        }
-        sr = r
+        lastError = 0; fatal = false; reason = ""; userStopped = false
+        val id = ++session
         var delivered = false
-        fun deliver(t: String?) { if (!delivered) { delivered = true; onText(t) } }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+        val deadline = System.currentTimeMillis() + windowMs
+        fun deliver(t: String?) { if (!delivered && id == session) { delivered = true; destroy(); onText(t) } }
+        if (!SpeechRecognizer.isRecognitionAvailable(ctx) && !(Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx))) {
+            fatal = true; reason = "no speech engine on this phone"
+            Bus.log("No speech engine found (install or enable the Google app)")
+            mainHandler.post { deliver(null) }; return
         }
-        r.setRecognitionListener(object : android.speech.RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) { LiveMic.fromDb(rmsdB) }
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onResults(results: Bundle?) {
-                deliver(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull())
+        var busyRetries = 0; var audioRetries = 0; var quickFails = 0
+        fun fail(why: String) { fatal = true; reason = why; deliver(null) }
+
+        fun attempt(st: Int) {
+            if (id != session || delivered) return
+            destroy()
+            val onDevice = st == 0
+            val r = try {
+                if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx) else SpeechRecognizer.createSpeechRecognizer(ctx)
+            } catch (e: Exception) { null }
+            if (r == null) { nextStage(st, "could not start the speech engine"); return }
+            sr = r
+            var heard = false
+            var started = 0L
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                if (st != 2) putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2000L)
             }
-            override fun onError(error: Int) {
-                // 5 client, 11 server disconnected, 12 language not supported, 13 language unavailable
-                if (onDevice && error in setOf(5, 11, 12, 13) && !delivered) {
-                    Bus.log("On-device recogniser can't do ${prefs.language} (error $error); using the standard offline recogniser")
-                    tryOnDevice = false
-                    delivered = true
-                    mainHandler.post { listen(onText) }
-                    return
+            var partial: String? = null
+            r.setRecognitionListener(object : android.speech.RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) { if (stage != st) { stage = st; Bus.log("Speech engine ready (${stageName(st)})") } }
+                override fun onBeginningOfSpeech() { heard = true }
+                override fun onRmsChanged(rmsdB: Float) { LiveMic.fromDb(rmsdB) }
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(b: Bundle?) {
+                    b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { heard = true; partial = it }
                 }
-                Bus.log("Recogniser error $error")
-                lastError = error
-                deliver(null)
-            }
-        })
-        r.startListening(intent)
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onResults(results: Bundle?) {
+                    val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() } ?: partial
+                    if (t.isNullOrBlank() && !heard && !userStopped && System.currentTimeMillis() < deadline) { mainHandler.postDelayed({ attempt(st) }, 250); return }
+                    deliver(t)
+                }
+                override fun onError(error: Int) {
+                    if (id != session || delivered) return
+                    lastError = error
+                    val now = System.currentTimeMillis()
+                    val quick = now - started < 700
+                    Bus.log("Speech engine said ${errorName(error)} (${stageName(st)}${if (quick) ", instantly" else ""})")
+                    when (error) {
+                        // Gave up before you spoke: keep waiting until the window ends (unless you tapped Stop).
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> when {
+                            partial != null -> deliver(partial)
+                            userStopped || heard || now >= deadline -> deliver(null)
+                            quick && ++quickFails >= 6 -> nextStage(st, "the speech engine stops instantly")
+                            else -> mainHandler.postDelayed({ attempt(st) }, if (quick) 400 else 150)
+                        }
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                            if (++busyRetries <= 3) mainHandler.postDelayed({ attempt(st) }, 600) else nextStage(st, "the speech engine is busy")
+                        SpeechRecognizer.ERROR_AUDIO ->
+                            if (++audioRetries <= 2) mainHandler.postDelayed({ attempt(st) }, 600) else fail("the microphone is in use by another app")
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                            fail("the Google app needs microphone permission (Settings → Apps → Google → Permissions → Microphone)")
+                        else -> nextStage(st, errorName(error))   // client, network, server, language missing…
+                    }
+                }
+            })
+            started = System.currentTimeMillis()
+            try { r.startListening(intent) } catch (e: Exception) { nextStage(st, "could not start listening") }
+        }
+
+        fun nextStageImpl(st: Int, why: String) {
+            if (st < 2) {
+                Bus.log("Trying another speech setup: ${stageName(st + 1)}")
+                stage = -1; quickFails = 0; busyRetries = 0
+                mainHandler.postDelayed({ attempt(st + 1) }, 300)
+            } else { stage = -1; fail(why) }
+        }
+        nextStageRef = ::nextStageImpl
+        attempt(firstStage())
+    }
+
+    private var nextStageRef: ((Int, String) -> Unit)? = null
+    private fun nextStage(st: Int, why: String) { nextStageRef?.invoke(st, why) }
+
+    private fun stageName(st: Int) = when (st) { 0 -> "on-device"; 1 -> "standard, ${prefs.language}"; else -> "standard, phone language" }
+
+    private fun errorName(e: Int) = when (e) {
+        1 -> "network timeout"; 2 -> "network needed"; 3 -> "audio error"; 4 -> "server error"; 5 -> "client error"
+        6 -> "no speech"; 7 -> "no match"; 8 -> "busy"; 9 -> "no microphone permission"; 10 -> "too many requests"
+        11 -> "server disconnected"; 12 -> "language not supported"; 13 -> "offline language pack missing"; else -> "error $e"
     }
 
     /** Stop listening now and use what was heard so far (tap on the mic). */
-    fun finish() { runCatching { sr?.stopListening() } }
-    fun cancel() { runCatching { sr?.cancel() } }
+    fun finish() { userStopped = true; runCatching { sr?.stopListening() } }
+    fun cancel() { session++; runCatching { sr?.cancel() } }
     fun destroy() { runCatching { sr?.destroy() }; sr = null }
 }
 

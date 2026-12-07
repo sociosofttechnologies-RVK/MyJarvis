@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -64,10 +65,12 @@ class MainActivity : Activity() {
     private var player: MediaPlayer? = null
     private var reader: Speaker? = null
     private var lastMode = LiveMic.Mode.IDLE
+    private var popupReminder = -1L
+    private var resumed = false
     // Don't rebuild the screen while you're typing in a field; just update the live bits.
     private val refresh: () -> Unit = { if (currentFocus is EditText && LiveMic.mode == lastMode) updateLive() else render() }
     private val tick = object : Runnable {
-        override fun run() { updateLive(); body.postDelayed(this, 500) }
+        override fun run() { updateLive(); checkPopup(); body.postDelayed(this, 500) }
     }
 
     companion object {
@@ -78,6 +81,7 @@ class MainActivity : Activity() {
         val RED = Color.parseColor("#E11D2E")
         val RED_TEXT = Color.parseColor("#FF4D4D")
         val WHITE = Color.WHITE
+        const val VOICE_BOX = 7
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -143,14 +147,15 @@ class MainActivity : Activity() {
         i?.removeExtra(Notifs.EXTRA_REMINDER)
         if (!has(Manifest.permission.RECORD_AUDIO)) { askPermissions(); return }
         tab = "today"
+        if (prefs.voicePopup) { body.post { openVoiceBox(id) }; return }
         KannaService.start(this, KannaService.ACTION_COMMENT, reminderId = id)
     }
 
     override fun onResume() {
-        super.onResume(); Bus.listen(refresh); render(); body.post(tick)
+        super.onResume(); resumed = true; Bus.listen(refresh); render(); body.post(tick)
         BrainClient(this).let { if (it.configured() && System.currentTimeMillis() - prefs.lastSync > 15 * 60_000L) it.syncAsync() }
     }
-    override fun onPause() { Bus.unlisten(refresh); body.removeCallbacks(tick); stopClip(); super.onPause() }
+    override fun onPause() { resumed = false; Bus.unlisten(refresh); body.removeCallbacks(tick); stopClip(); super.onPause() }
     override fun onDestroy() { reader?.shutdown(); super.onDestroy() }
 
     // ---------------------------------------------------------------- UI kit
@@ -252,10 +257,45 @@ class MainActivity : Activity() {
     private fun micTap(selfTalk: Boolean = false) {
         if (LiveMic.mode != LiveMic.Mode.IDLE) { KannaService.start(this, KannaService.ACTION_TAP_STOP); return }
         if (!has(Manifest.permission.RECORD_AUDIO)) { askPermissions(); return }
+        if (!selfTalk && prefs.voicePopup) { openVoiceBox(-1L); return }
         val ok = if (selfTalk) KannaService.start(this, KannaService.ACTION_SELFTALK, talkTitle, tags = talkTags.joinToString(","))
             .also { if (it) { talkTitle = ""; talkTags.clear() } }
         else KannaService.start(this, KannaService.ACTION_LISTEN)
         if (!ok) askPermissions()
+    }
+
+    /** Kanna asked for Google's voice box (its own listener failed, or Voice input is set to it). */
+    private fun checkPopup() {
+        if (!resumed) return
+        val id = VoicePopup.take() ?: return
+        openVoiceBox(id)
+    }
+
+    /** Google's voice box: you tap the mic, it listens, and the words go to Kanna as if heard directly. */
+    private fun openVoiceBox(reminderId: Long) {
+        popupReminder = reminderId
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, if (reminderId > 0) "Your comment" else "Talk to Kanna")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            @Suppress("DEPRECATION") startActivityForResult(i, VOICE_BOX)
+        } catch (e: Exception) {
+            prefs.voicePopup = false
+            Bus.log("Google's voice box isn't available on this phone (${e.javaClass.simpleName}). Install or update the Google app.")
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != VOICE_BOX) return
+        val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (resultCode != RESULT_OK || text.isNullOrEmpty()) { Bus.log("Voice box: nothing heard"); return }
+        KannaService.start(this, KannaService.ACTION_TEXT, title = text, reminderId = popupReminder.takeIf { it > 0 })
+        popupReminder = -1L
     }
 
     // ---------------------------------------------------------------- Today
@@ -613,6 +653,10 @@ class MainActivity : Activity() {
             runCatching { startActivity(Intent("com.google.android.settings.VOICE_INPUT_SETTINGS")) }
                 .onFailure { runCatching { startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) } }
         })
+        add(h2("Voice input"))
+        add(toggleRow("Use Google's voice box", prefs.voicePopup) { prefs.voicePopup = !prefs.voicePopup; render() })
+        add(tv(if (prefs.voicePopup) "Tap the mic → Google's box opens → speak → Kanna acts on it. Turn off to try Kanna's own listener again."
+            else "Kanna's own listener: tap the mic and speak; it waits up to 8 seconds for you to start. If it can't work on this phone, Kanna switches to Google's voice box by itself.", 13f, MUTED))
 
         add(h2("Settings"))
         val name = field("Your name", prefs.userName)

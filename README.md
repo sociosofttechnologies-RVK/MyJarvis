@@ -62,6 +62,8 @@ Any Ollama chat model works. Run `ollama pull <name>` for each one you set.
 
 ## What you can say
 
+Tap the mic, then speak. Kanna never listens on its own (no wake word). It waits up to 8 seconds for you to start.
+
 | Say | What happens |
 | --- | --- |
 | Everything from v0.1 | Updates, tasks, blockers, notes, reminders (also in your own voice), priority, status, done, undo, "not Malari, Bharath", park, briefs |
@@ -72,6 +74,26 @@ Any Ollama chat model works. Run `ollama pull <name>` for each one you set.
 | "What have you learned about me?" | Your work patterns, in plain words |
 | "Remember that Malari comes first this month" / "I work best in the mornings" | A rule Kanna follows when planning |
 | "When did I last update Malari?" / "How is Bharath going?" | Answers from your own data |
+
+## New in v0.6: mic fix, read back by voice
+
+**Mic fix.** Kanna used to answer "I didn't catch that" at once on some phones, because the speech engine gave up before you spoke. Now:
+- It waits up to 8 seconds for you to start talking, and quietly retries early give-ups.
+- If one speech setup fails it tries the next (on-device → standard in your language → phone language).
+- If none works, it switches to **Google's voice box** by itself. Setup → Voice input turns this on or off.
+- Setup → "What Kanna heard and said" shows the speech engine's reason (for example "offline language pack missing").
+
+**Read back by voice** (tap the mic, then say):
+
+| Say | What happens |
+| --- | --- |
+| "Read Malari" / "What's in Malari" / "Malari enna irukku" | Status, open items (blockers first) and the last updates |
+| "Malari notes" / "Notes for Malari" / "Read my tasks" / "Read Personal" / "Read inbox" | Just that kind, project, stream or Inbox |
+| "Play my last talk" / "Play my work talks" / "Play my talk about pricing" / "Play my talk from yesterday" | Self talks picked by tag, day or title words |
+| "List my talks" / "How many talks do I have" | Names and days, no playback |
+| "Slap me" / "Play my slap" / "Play slap for Malari" / "Play all my slaps" | Your slap clips in your own voice |
+| "What slaps do I have" | Which slaps you've recorded |
+| "How is Malari going?" with the PC away | Answered from the phone instead of "I need the home PC" |
 
 ## New in v0.3: Today screen, Slap Me, Quiet mode, Self talk
 

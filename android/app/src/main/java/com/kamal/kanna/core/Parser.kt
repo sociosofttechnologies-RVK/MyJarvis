@@ -17,7 +17,12 @@ sealed interface Cmd {
     data class Correct(val wrong: String, val right: String) : Cmd
     data class Log(val text: String) : Cmd
     data class SelfTalk(val rest: String) : Cmd
-    data class PlayTalk(val rest: String) : Cmd
+    /** Play your self talks (list = just say their names). rest holds the hints: a tag, a date, words from the title. */
+    data class PlayTalk(val rest: String, val list: Boolean = false) : Cmd
+    /** Play your slap clips (list = just say what you have). target: a project or stream, or empty. */
+    data class PlaySlaps(val target: String, val list: Boolean = false) : Cmd
+    /** Read out a project's (or stream's, or the Inbox's) entries. */
+    data class Read(val target: String, val soft: Boolean = false) : Cmd  // soft: if nothing matches, it was an update
     data class RecordSlap(val target: String) : Cmd
     data class SetMode(val key: String, val value: String) : Cmd
     /** Needs the PC brain: learned | plan | now | why | teach | question */
@@ -35,13 +40,33 @@ object Parser {
         else -> Priority.MEDIUM
     }
 
+    /** "all " when you asked for more than one ("talks", "all my talks"). */
+    private fun many(t: String) = if (Regex("\\b(all|talks|journals|recordings)\\b").containsMatchIn(t)) "all " else ""
+
     private fun modes(t: String): Cmd? {
         Regex("^(?:start\\s+)?(?:self talk|self-talk|selftalk|talk to myself|let me talk to myself|talk to me)\\b(.*)$").find(t)?.let {
             return Cmd.SelfTalk(it.groupValues[1].trim())
         }
-        Regex("^(?:play|replay)\\s+(?:back\\s+)?(?:my\\s+)?(?:last\\s+|latest\\s+)?(?:self\\s+)?talks?\\b(.*)$").find(t)?.let {
-            return Cmd.PlayTalk(it.groupValues[1].trim())
+        // Self talks: "play my last talk", "play my work talks", "play talk about Malari", "list my talks", "how many talks"
+        val talkWord = "(?:self[\\s-]?)?(?:talks?|journals?|journal entries|recordings?)"
+        Regex("^(?:play|replay|read|hear)\\s+(?:back\\s+)?(?:me\\s+)?(?:all\\s+)?(?:of\\s+)?(?:my\\s+|the\\s+)?(?:last\\s+|latest\\s+)?(.*?)\\s*$talkWord\\b(.*)$").find(t)?.let {
+            val pre = it.groupValues[1].trim()
+            if (pre.split(' ').size <= 2 && !Regex("\\bslaps?\\b").containsMatchIn(pre)) return Cmd.PlayTalk(many(t) + "$pre ${it.groupValues[2]}".trim())
         }
+        Regex("^(?:list|show|tell me|name)\\s+(?:me\\s+)?(?:all\\s+)?(?:my\\s+|the\\s+)?(.*?)\\s*$talkWord\\b(.*)$").find(t)?.let {
+            return Cmd.PlayTalk(many(t) + "${it.groupValues[1]} ${it.groupValues[2]}".trim(), list = true)
+        }
+        Regex("^(?:what|which|how many)\\s+(.*?)\\s*$talkWord\\b(.*)$").find(t)?.let {
+            return Cmd.PlayTalk("${it.groupValues[1]} ${it.groupValues[2]}".replace(Regex("\\b(do|did|have|i|my)\\b"), " ").replace(Regex("\\s+"), " ").trim(), list = true)
+        }
+        // Slap clips: "slap me", "play my slap", "play slap for Malari", "list my slaps", "what slaps do I have"
+        if (Regex("^(?:slap me|slap me now|give me a slap|adi|oru adi)$").matches(t)) return Cmd.PlaySlaps("")
+        Regex("^(?:play|replay|read|hear)\\s+(?:me\\s+)?(?:a\\s+|my\\s+|the\\s+)?(?:last\\s+|latest\\s+)?(all\\s+(?:my\\s+)?)?slaps?(?:\\s+clips?)?(?:\\s+(?:for|on|about)\\s+(.+))?$").find(t)?.let {
+            val all = it.groupValues[1].isNotEmpty() || Regex("\\bslaps\\b").containsMatchIn(t)
+            return Cmd.PlaySlaps((if (all) "all " else "") + it.groupValues[2].trim())
+        }
+        Regex("^(?:list|show|tell me)\\s+(?:me\\s+)?(?:all\\s+)?(?:my\\s+|the\\s+)?slaps?(?:\\s+clips?)?(?:\\s+(?:for|on)\\s+(.+))?$").find(t)?.let { return Cmd.PlaySlaps(it.groupValues[1].trim(), list = true) }
+        if (Regex("^(?:what|which|how many)\\s+slaps?\\b").containsMatchIn(t)) return Cmd.PlaySlaps("", list = true)
         Regex("^(?:record|save|make)\\s+(?:a\\s+|my\\s+)?slap(?:\\s+message|\\s+clip)?(?:\\s+for\\s+(.+))?$").find(t)?.let {
             return Cmd.RecordSlap(it.groupValues[1].trim())
         }
@@ -75,6 +100,18 @@ object Parser {
         return null
     }
 
+    /** "read Malari", "what's in Malari", "notes for Home Maintenance", "Malari updates", "read my inbox". */
+    private fun read(t: String): Cmd.Read? {
+        if (Regex("\\b(brief|briefing|wrap|wrap up|summary|recap|plan)\\b").containsMatchIn(t)) return null
+        val kinds = "updates|notes|entries|logs|tasks|reminders|blockers|items|status"  // plurals: "note for Malari…" adds a note
+        Regex("^(?:read|read out|read me|show|show me|list|play)\\s+(?:me\\s+)?(?:all\\s+)?(?:of\\s+)?(?:my\\s+|the\\s+)?(.+)$").find(t)?.let { return Cmd.Read(it.groupValues[1]) }
+        Regex("^what(?:'s| is| are| all)?\\s+(?:there\\s+)?(?:in|on|under|inside)\\s+(?:my\\s+|the\\s+)?(.+?)(?:\\s+project)?$").find(t)?.let { return Cmd.Read(it.groupValues[1]) }
+        Regex("^(?:latest\\s+|recent\\s+|last\\s+)?(?:$kinds)\\s+(?:for|on|in|of|under|from)\\s+(.+)$").find(t)?.let { return Cmd.Read(t) }
+        Regex("^(.+?)\\s+(?:$kinds)$").find(t)?.let { if (TextUtil.tokens(t).size <= 5) return Cmd.Read(t, soft = true) }
+        Regex("^(.+?)\\s+(?:la\\s+)?enna\\s+(?:irukku|iruku|aachu|status)$").find(t)?.let { return Cmd.Read(it.groupValues[1], soft = true) }
+        return null
+    }
+
     fun parse(raw: String): Cmd {
         val t = TextUtil.normalize(raw)
         if (t.isBlank()) return Cmd.Log("")
@@ -83,6 +120,7 @@ object Parser {
         if (Regex("^(undo|undo that|cancel that|delete that|remove that|scratch that|venam|vendam)$").matches(t)) return Cmd.Undo
 
         modes(t)?.let { return it }
+        read(t)?.let { return it }
         brain(t)?.let { return it }
 
         Regex("^not\\s+(.+?)\\s+(?:it's\\s+|its\\s+|it is\\s+)?(.+)$").find(t)?.let {

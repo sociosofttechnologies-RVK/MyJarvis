@@ -20,6 +20,10 @@ class Prefs(ctx: Context) : NudgeMemory {
     var language: String
         get() = sp.getString("lang", "en-IN")!!
         set(v) = sp.edit().putString("lang", v).apply()
+    /** Use Google's voice box (popup) instead of the built-in listener; switched on automatically if the phone's speech engine fails. */
+    var voicePopup: Boolean
+        get() = sp.getBoolean("voicePopup", false)
+        set(v) = sp.edit().putBoolean("voicePopup", v).apply()
     var userName: String
         get() = sp.getString("name", "Kamal")!!
         set(v) = sp.edit().putString("name", v).apply()

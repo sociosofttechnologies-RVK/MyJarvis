@@ -29,5 +29,19 @@ object Bus {
     fun unlisten(l: () -> Unit) { listeners -= l }
 }
 
+/** Kanna wants the screen to open Google's voice box (the phone's own speech engine didn't work). */
+object VoicePopup {
+    @Volatile private var askedAt = 0L
+    @Volatile private var reminder: Long? = null
+    fun ask(reminderId: Long?) { reminder = reminderId; askedAt = System.currentTimeMillis(); Bus.changed() }
+    /** The open request, if the screen sees it within 10 seconds. Returns the reminder id (or -1) and clears it. */
+    fun take(): Long? {
+        if (askedAt == 0L) return null
+        val fresh = System.currentTimeMillis() - askedAt < 10_000L
+        askedAt = 0L
+        return if (fresh) reminder ?: -1L else null
+    }
+}
+
 /** Non-null system service lookup. */
 inline fun <reified T : Any> android.content.Context.sys(): T = getSystemService(T::class.java)!!
