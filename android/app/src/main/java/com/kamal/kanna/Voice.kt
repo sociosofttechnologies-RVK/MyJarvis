@@ -17,7 +17,7 @@ object SlapPlayer {
             val now = System.currentTimeMillis()
             if (now - lastNoClipHint > 6 * 3600_000L) {
                 lastNoClipHint = now
-                speaker.speak("Slap Me mode wants your voice. Say: Hey Kanna, record a slap.", done)
+                speaker.speak("Slap Me mode wants your voice. Open Kanna, tap the mic and say: record a slap.", done)
             } else done()
             return
         }

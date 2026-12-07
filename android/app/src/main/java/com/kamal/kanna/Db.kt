@@ -14,7 +14,7 @@ import com.kamal.kanna.core.Status
 import com.kamal.kanna.core.Store
 
 /** All data lives in this SQLite file on the phone. Nothing is sent anywhere. */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", null, 3), Store {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", null, 4), Store {
 
     companion object {
         @Volatile private var inst: Db? = null
@@ -40,10 +40,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createEvents(db)
         if (oldVersion < 3) createClips(db)
+        if (oldVersion < 4 && oldVersion >= 3) db.execSQL("ALTER TABLE clips ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
     }
 
     private fun createClips(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, project_id INTEGER, stream TEXT, path TEXT NOT NULL, title TEXT NOT NULL, play_at INTEGER, played INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, project_id INTEGER, stream TEXT, path TEXT NOT NULL, title TEXT NOT NULL, play_at INTEGER, played INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, tags TEXT NOT NULL DEFAULT '')")
     }
 
     override fun clips(kind: String): List<Clip> =
@@ -55,7 +56,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
                         if (c.isNull(pi)) null else c.getLong(pi), if (c.isNull(si)) null else c.getString(si),
                         c.getString(c.getColumnIndexOrThrow("path")), c.getString(c.getColumnIndexOrThrow("title")),
                         if (c.isNull(ai)) null else c.getLong(ai), c.getInt(c.getColumnIndexOrThrow("played")) == 1,
-                        c.getLong(c.getColumnIndexOrThrow("created"))))
+                        c.getLong(c.getColumnIndexOrThrow("created")),
+                        c.getString(c.getColumnIndexOrThrow("tags")).split(',').map { it.trim() }.filter { it.isNotEmpty() }))
                 }
             }
         }
@@ -69,7 +71,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
             if (k.stream == null) putNull("stream") else put("stream", k.stream)
             put("path", k.path); put("title", k.title)
             if (k.playAt == null) putNull("play_at") else put("play_at", k.playAt)
-            put("played", if (k.played) 1 else 0); put("created", k.created)
+            put("played", if (k.played) 1 else 0); put("created", k.created); put("tags", k.tags.joinToString(","))
         }
         return if (k.id == 0L) k.copy(id = writableDatabase.insert("clips", null, v))
         else { writableDatabase.update("clips", v, "id=?", arrayOf(k.id.toString())); k }

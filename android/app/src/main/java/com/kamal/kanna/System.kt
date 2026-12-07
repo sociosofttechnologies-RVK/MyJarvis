@@ -10,6 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.RemoteInput
+import com.kamal.kanna.core.Actions
+import com.kamal.kanna.core.Entry
 import com.kamal.kanna.core.BriefKind
 import com.kamal.kanna.core.Kind
 import java.time.LocalDate
@@ -68,6 +71,39 @@ object Notifs {
             .setSilent(true)
             .setAutoCancel(true)
             .setContentIntent(openApp(ctx))
+            .build()
+        runCatching { ctx.sys<NotificationManager>().notify(id, n) }
+    }
+
+    const val KEY_COMMENT = "comment"
+    const val EXTRA_REMINDER = "reminder"
+    fun reminderId(id: Long) = 3000 + (id % 1000).toInt()
+
+    /** The reminder itself, with a box to type a comment and a Voice button to speak one. */
+    fun reminder(ctx: Context, e: Entry, note: String? = null) {
+        val id = reminderId(e.id)
+        val reply = PendingIntent.getBroadcast(ctx, id,
+            Intent(ctx, CommentReceiver::class.java).putExtra(EXTRA_REMINDER, e.id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+        val typeIt = NotificationCompat.Action.Builder(0, "Comment", reply)
+            .addRemoteInput(RemoteInput.Builder(KEY_COMMENT).setLabel("Comment, or “remind me tomorrow at 10…”").build())
+            .setAllowGeneratedReplies(false)
+            .build()
+        val voice = PendingIntent.getActivity(ctx, id,
+            Intent(ctx, MainActivity::class.java).putExtra(EXTRA_REMINDER, e.id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val text = note?.let { "${e.text}\n$it" } ?: e.text
+        val n = NotificationCompat.Builder(ctx, CH_ALERT)
+            .setSmallIcon(R.drawable.ic_kanna)
+            .setContentTitle("Reminder")
+            .setContentText(e.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setOnlyAlertOnce(true)
+            .setSilent(note != null)
+            .setContentIntent(openApp(ctx))
+            .addAction(typeIt)
+            .addAction(0, "Voice", voice)
             .build()
         runCatching { ctx.sys<NotificationManager>().notify(id, n) }
     }
@@ -172,15 +208,28 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 }
 
+/** A comment typed on a reminder notification: becomes a note, a task or another reminder. */
+class CommentReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, i: Intent) {
+        val id = i.getLongExtra(Notifs.EXTRA_REMINDER, -1L)
+        val text = RemoteInput.getResultsFromIntent(i)?.getCharSequence(Notifs.KEY_COMMENT)?.toString()?.trim()
+        val db = Db.get(ctx)
+        val e = db.entry(id)
+        if (text.isNullOrEmpty() || e == null) { e?.let { Notifs.reminder(ctx, it) }; return }
+        val r = runCatching { Actions(db).comment(id, text) }.getOrElse { com.kamal.kanna.core.Reply("Couldn't save that: ${it.message}") }
+        Bus.log("You (comment): $text")
+        Bus.log("Kanna: ${r.say}")
+        if (r.alarmsChanged) Scheduler.rescheduleReminders(ctx)
+        Bus.changed()
+        // Show what happened, keep the box there for another comment.
+        Notifs.reminder(ctx, db.entry(id) ?: e, "✓ ${r.say}")
+    }
+}
+
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         Scheduler.scheduleDaily(ctx)
         Scheduler.rescheduleReminders(ctx)
         Scheduler.rescheduleTalks(ctx)
-        // Android does not let an app start its microphone service at boot, so ask for one tap.
-        if (Prefs(ctx).enabled) {
-            Notifs.channels(ctx)
-            Notifs.alert(ctx, 99, "Wake Kanna", "Your phone restarted. Tap once so Kanna can listen again.", autostart = true)
-        }
     }
 }

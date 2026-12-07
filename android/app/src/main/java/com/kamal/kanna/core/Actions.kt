@@ -67,6 +67,39 @@ class Actions(private val store: Store, private val zone: ZoneId = ZoneId.system
         }
     }
 
+    /**
+     * A comment typed or spoken on a reminder. Commands work as usual ("remind me tomorrow to…" makes a new reminder,
+     * "remind me again at 6" moves this one, "done" closes it). Anything else is kept as a note on the reminder's
+     * project, linked to the reminder; a sentence with a plan in it ("need to buy pipe tomorrow") becomes a task there.
+     */
+    fun comment(reminderId: Long, raw: String, nowMs: Long = System.currentTimeMillis()): Reply {
+        val r = store.entry(reminderId) ?: return handle(raw, nowMs)
+        lastFiredReminderId = reminderId
+        val now = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+        val clean = TextUtil.normalize(raw)
+        if (clean.isBlank()) return Reply("I didn't catch that.")
+        if (Regex("^(it'?s\\s+)?(done|finished|completed|over|mudinjiruchu|mudinjidichu|aachu)$").matches(clean)) {
+            val before = r
+            store.saveEntry(r.copy(open = false, doneAt = nowMs))
+            store.logEvent("done", r.id, r.projectId, nowMs, r.kind.name)
+            undo = { store.saveEntry(before); "Reopened." }
+            return Reply("Done: ${short(r.text)}.", alarmsChanged = true)
+        }
+        val c = Parser.parse(raw)
+        if (c !is Cmd.Log) return handle(raw, nowMs)
+        val tokens = TextUtil.tokens(c.text)
+        val m = Matcher.findProject(tokens, store.projects())
+        val pid = m?.project?.id ?: r.projectId
+        val body = if (m != null) Matcher.withoutSpan(tokens, m).joinToString(" ") else c.text
+        if (body.isBlank()) return Reply("What's the comment?")
+        val reply = addEntry(pid, body, now, nowMs)
+        val e = lastEntryId?.let { store.entry(it) } ?: return reply
+        if (e.kind != Kind.UPDATE) return reply
+        store.saveEntry(e.copy(kind = Kind.NOTE, text = "${e.text} (on reminder: ${short(r.text)})"))
+        store.logEvent("comment", r.id, pid, nowMs, e.text)
+        return Reply("Comment saved${projectName(pid)?.let { " to $it" } ?: ""}.")
+    }
+
     private fun selfTalk(c: Cmd.SelfTalk, now: ZonedDateTime): Reply {
         val rest = c.rest.replace(Regex("^(mode|for|at|on)\\s+"), "")
         val tr = if (rest.isBlank()) null else TimeParser.parse(rest, now)

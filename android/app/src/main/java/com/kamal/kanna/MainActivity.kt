@@ -3,6 +3,7 @@ package com.kamal.kanna
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -14,18 +15,23 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.kamal.kanna.core.BriefKind
 import com.kamal.kanna.core.Clip
 import com.kamal.kanna.core.Entry
@@ -46,10 +52,23 @@ class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var body: FrameLayout
     private lateinit var nav: LinearLayout
+    private lateinit var livePanel: LinearLayout
+    private lateinit var liveText: TextView
+    private lateinit var liveTime: TextView
+    private lateinit var fab: MicView
+    private var talkStatus: TextView? = null
     private var tab = "today"
+    private var talkTitle = ""
+    private val talkTags = linkedSetOf<String>()
+    private var talkFilter: String? = null
     private var player: MediaPlayer? = null
     private var reader: Speaker? = null
-    private val refresh: () -> Unit = { render() }
+    private var lastMode = LiveMic.Mode.IDLE
+    // Don't rebuild the screen while you're typing in a field; just update the live bits.
+    private val refresh: () -> Unit = { if (currentFocus is EditText && LiveMic.mode == lastMode) updateLive() else render() }
+    private val tick = object : Runnable {
+        override fun run() { updateLive(); body.postDelayed(this, 500) }
+    }
 
     companion object {
         val BG = Color.BLACK
@@ -65,23 +84,73 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         Notifs.channels(this)
+        Scheduler.scheduleDaily(this)
+        Scheduler.rescheduleReminders(this)
+        Scheduler.rescheduleTalks(this)
+
+        // Draw edge to edge, then pad by the status bar and navigation bar so nothing sits under them.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION") run { window.statusBarColor = Color.TRANSPARENT; window.navigationBarColor = CARD }
         window.decorView.setBackgroundColor(BG)
+
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(BG) }
+        val stage = FrameLayout(this)
         body = FrameLayout(this)
-        root.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(CARD); setPadding(dp(6), dp(6), dp(6), dp(10)) }
+        stage.addView(body, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        // Live panel: shows while Kanna listens, records, thinks or speaks
+        liveText = tv("", 15f, WHITE, true)
+        liveTime = tv("", 13f, MUTED)
+        livePanel = row(12).apply {
+            background = bg(CARD, 18, Color.parseColor("#333333")); setPadding(dp(16), dp(10), dp(88), dp(10))
+            add(col(2).apply { add(liveText); add(liveTime) })
+            addView(WaveView(this@MainActivity), LinearLayout.LayoutParams(0, dp(44), 1f))
+            visibility = View.GONE
+        }
+        stage.addView(livePanel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(14)) })
+
+        // Mic button on every screen
+        fab = MicView(this).apply { contentDescription = "Talk to Kanna"; setOnClickListener { micTap() } }
+        stage.addView(fab, FrameLayout.LayoutParams(dp(96), dp(96), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(4), 0) })
+
+        root.addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(CARD) }
         root.addView(nav, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(root)
-        if (intent?.getBooleanExtra("autostart", false) == true) startKanna()
+
+        WindowCompat.getInsetsController(window, root).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, maxOf(0, ime.bottom - bars.bottom))
+            nav.setPadding(dp(6), dp(6), dp(6), dp(10) + bars.bottom)
+            nav.visibility = if (ime.bottom > 0) View.GONE else View.VISIBLE
+            WindowInsetsCompat.CONSUMED
+        }
+        commentFromIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra("autostart", false)) startKanna()
+        setIntent(intent)
+        commentFromIntent(intent)
     }
 
-    override fun onResume() { super.onResume(); Bus.listen(refresh); render() }
-    override fun onPause() { Bus.unlisten(refresh); stopClip(); super.onPause() }
+    /** Voice button on a reminder notification: open Kanna listening for your comment. */
+    private fun commentFromIntent(i: Intent?) {
+        val id = i?.getLongExtra(Notifs.EXTRA_REMINDER, -1L) ?: -1L
+        if (id <= 0) return
+        i?.removeExtra(Notifs.EXTRA_REMINDER)
+        if (!has(Manifest.permission.RECORD_AUDIO)) { askPermissions(); return }
+        tab = "today"
+        KannaService.start(this, KannaService.ACTION_COMMENT, reminderId = id)
+    }
+
+    override fun onResume() {
+        super.onResume(); Bus.listen(refresh); render(); body.post(tick)
+        BrainClient(this).let { if (it.configured() && System.currentTimeMillis() - prefs.lastSync > 15 * 60_000L) it.syncAsync() }
+    }
+    override fun onPause() { Bus.unlisten(refresh); body.removeCallbacks(tick); stopClip(); super.onPause() }
     override fun onDestroy() { reader?.shutdown(); super.onDestroy() }
 
     // ---------------------------------------------------------------- UI kit
@@ -142,7 +211,7 @@ class MainActivity : Activity() {
     private fun h2(text: String) = tv(text, 16f, WHITE, true)
 
     private fun screen(build: LinearLayout.() -> Unit): View {
-        val c = col(14).apply { setPadding(dp(20), dp(18), dp(20), dp(24)) }
+        val c = col(14).apply { setPadding(dp(20), dp(18), dp(20), dp(120)) }  // room for the mic button
         c.build()
         return ScrollView(this).apply { setBackgroundColor(BG); addView(c) }
     }
@@ -158,10 +227,35 @@ class MainActivity : Activity() {
                 setOnClickListener { tab = id; render() }
             }, 1f)
         }
+        val keepY = (body.getChildAt(0) as? ScrollView)?.takeIf { it.tag == tab }?.scrollY
+        lastMode = LiveMic.mode
+        talkStatus = null
         body.removeAllViews()
         body.addView(when (tab) {
             "slap" -> slapScreen(); "talk" -> talkScreen(); "quiet" -> quietScreen(); "setup" -> setupScreen(); else -> todayScreen()
-        })
+        }.also { v -> v.tag = tab; if (keepY != null) v.post { (v as ScrollView).scrollTo(0, keepY) } })
+        updateLive()
+    }
+
+    /** Live panel, mic button and timers. Cheap; runs twice a second. */
+    private fun updateLive() {
+        if (LiveMic.mode != LiveMic.Mode.IDLE && KannaService.instance == null) LiveMic.set(LiveMic.Mode.IDLE)
+        val active = LiveMic.mode != LiveMic.Mode.IDLE
+        val onTalk = tab == "talk"
+        fab.visibility = if (onTalk) View.GONE else View.VISIBLE
+        livePanel.visibility = if (active && !onTalk) View.VISIBLE else View.GONE
+        liveText.text = LiveMic.label()
+        liveTime.text = if (LiveMic.micOpen) "${LiveMic.elapsed()} · tap the mic to stop" else if (LiveMic.mode == LiveMic.Mode.SPEAKING) "tap the mic to skip" else ""
+        talkStatus?.text = talkLine()
+    }
+
+    private fun micTap(selfTalk: Boolean = false) {
+        if (LiveMic.mode != LiveMic.Mode.IDLE) { KannaService.start(this, KannaService.ACTION_TAP_STOP); return }
+        if (!has(Manifest.permission.RECORD_AUDIO)) { askPermissions(); return }
+        val ok = if (selfTalk) KannaService.start(this, KannaService.ACTION_SELFTALK, talkTitle, tags = talkTags.joinToString(","))
+            .also { if (it) { talkTitle = ""; talkTags.clear() } }
+        else KannaService.start(this, KannaService.ACTION_LISTEN)
+        if (!ok) askPermissions()
     }
 
     // ---------------------------------------------------------------- Today
@@ -175,12 +269,12 @@ class MainActivity : Activity() {
         val dayEnd = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val projects = db.projects().associateBy { it.id }
         val open = db.openEntries().filter { e -> projects[e.projectId]?.let { !it.parked && it.status != Status.DONE } ?: true }
-        val running = KannaService.instance != null
         val quiet = QuietState.isQuiet(this@MainActivity)
 
         add(row().apply {
-            add(pill(if (running) "● Listening for “Hey Kanna”" else "○ Kanna is off · tap to start", CARD, if (running) WHITE else MUTED).apply {
-                setOnClickListener { if (!running) startKanna() }
+            val active = LiveMic.mode != LiveMic.Mode.IDLE
+            add(pill((if (active) "● " else "") + LiveMic.label(), if (LiveMic.micOpen) RED else CARD, if (active) WHITE else MUTED).apply {
+                setOnClickListener { micTap() }
             }, 1f)
             add(pill(if (quiet) "Quiet" else "Speaking", if (quiet) RED else CARD, WHITE).apply {
                 setOnClickListener { prefs.quietManual = !prefs.quietManual; render() }
@@ -205,7 +299,7 @@ class MainActivity : Activity() {
                     compareBy<Entry>({ if ((it.dueAt ?: Long.MAX_VALUE) < dayEnd) 0 else 1 },
                         { minOf(it.priority.ordinal, projects[it.projectId]?.priority?.ordinal ?: 1) },
                         { it.dueAt ?: Long.MAX_VALUE })).take(3)
-                if (ranked.isEmpty()) add(tv("Nothing open. Say “Hey Kanna” to add something.", 14f, MUTED))
+                if (ranked.isEmpty()) add(tv("Nothing open. Tap the mic and say what you want to add.", 14f, MUTED))
                 ranked.forEachIndexed { i, e ->
                     add(row(12).apply {
                         addView(tv("${i + 1}", 13f, WHITE, true).apply {
@@ -247,7 +341,7 @@ class MainActivity : Activity() {
         add(col(8).apply {
             add(h2("Projects"))
             val ps = db.projects().filter { it.status != Status.DONE }.sortedWith(compareBy({ it.parked }, { it.priority.ordinal }, { it.name }))
-            if (ps.isEmpty()) add(tv("Say “Hey Kanna, create project Malari under Work”.", 14f, MUTED))
+            if (ps.isEmpty()) add(tv("Tap the mic and say “create project Malari under Work”.", 14f, MUTED))
             for (p in ps) add(row().apply {
                 background = bg(CARD, 14); setPadding(dp(14), dp(10), dp(14), dp(10))
                 val (label, fill, fg) = when (p.priority) {
@@ -260,10 +354,7 @@ class MainActivity : Activity() {
             })
         })
 
-        add(row().apply {
-            add(button("Read brief") { tab = "quiet"; render() }, 1f)
-            add(button("Talk", primary = true) { if (!KannaService.start(this@MainActivity, KannaService.ACTION_LISTEN)) askPermissions() })
-        })
+        add(button("Read brief") { tab = "quiet"; render() })
     }
 
     private fun reason(e: Entry, dayStart: Long, dayEnd: Long): Pair<String?, Boolean> {
@@ -297,7 +388,7 @@ class MainActivity : Activity() {
             }))
             add(row().apply {
                 background = bg(BG, 14, Color.parseColor("#525252")); setPadding(dp(12), dp(12), dp(12), dp(12))
-                add(tv("Say “Hey Kanna, record a slap for Malari” (or for Personal, or just “record a slap”)", 13f, Color.parseColor("#E5E5E5")), 1f)
+                add(tv("Tap the mic and say “record a slap for Malari” (or for Personal, or just “record a slap”)", 13f, Color.parseColor("#E5E5E5")), 1f)
             })
         })
         add(col(0).apply {
@@ -322,13 +413,31 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun clipRow(c: Clip, sub: String) = row(12).apply {
+    private fun chip(text: String, on: Boolean, onClick: () -> Unit) = tv(text, 13f, if (on) BG else WHITE, on).apply {
+        background = bg(if (on) WHITE else CARD, 999, if (on) null else Color.parseColor("#333333"))
+        setPadding(dp(14), dp(8), dp(14), dp(8)); setOnClickListener { onClick() }
+        contentDescription = "$text, ${if (on) "selected" else "not selected"}"
+    }
+
+    /** A single scrolling line of chips. */
+    private fun chipStrip(chips: List<View>) = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(row(8).apply { chips.forEach { addView(it) } })
+    }
+
+    private fun clipRow(c: Clip, sub: String, name: String = c.title.substringAfter("· ", c.title), onRename: (() -> Unit)? = null) = row(12).apply {
         background = bg(CARD, 14); setPadding(dp(12), dp(8), dp(12), dp(8))
         addView(tv("▶", 15f, BG, true).apply {
             gravity = Gravity.CENTER; background = bg(WHITE, 999); layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             contentDescription = "Play ${c.title}"; setOnClickListener { playClip(c.path) }
         })
-        add(col(2).apply { add(tv(c.title.substringAfter("· ", c.title), 15f, WHITE, true)); add(tv(sub, 12f, if (sub.startsWith("Future")) RED_TEXT else MUTED)) }, 1f)
+        add(col(2).apply {
+            add(tv(name, 15f, WHITE, true)); add(tv(sub, 12f, if (sub.contains("Future me, plays")) RED_TEXT else MUTED))
+            if (c.tags.isNotEmpty()) add(row(6).apply {
+                c.tags.forEach { addView(tv(it, 11f, RED_TEXT, true).apply { background = bg(BG, 999, RED); setPadding(dp(8), dp(2), dp(8), dp(2)) }) }
+            })
+            if (onRename != null) { setOnClickListener { onRename() }; contentDescription = "Rename $name" }
+        }, 1f)
         add(tv("✕", 15f, MUTED).apply {
             setPadding(dp(10), dp(10), dp(4), dp(10)); contentDescription = "Delete ${c.title}"
             setOnClickListener { Db.get(this@MainActivity).deleteClip(c.id); Scheduler.rescheduleTalks(this@MainActivity); render() }
@@ -347,36 +456,109 @@ class MainActivity : Activity() {
 
     private fun talkScreen(): View = screen {
         add(col(4).apply { add(h1("Self talk")); add(tv("Talk to yourself. Hear yourself back.", 14f, MUTED)) })
-        add(card(gap = 10).apply {
+        val recording = LiveMic.mode == LiveMic.Mode.RECORDING && LiveMic.what == "talk"
+        add(card(gap = 14).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            addView(FrameLayout(this@MainActivity).apply {
-                background = bg(BG, 999, RED)
-                addView(tv("●", 34f, WHITE, true).apply { gravity = Gravity.CENTER; background = bg(RED, 999) },
-                    FrameLayout.LayoutParams(dp(68), dp(68), Gravity.CENTER))
-                layoutParams = LinearLayout.LayoutParams(dp(88), dp(88)).apply { gravity = Gravity.CENTER_HORIZONTAL }
-                contentDescription = "Start self talk"
-                setOnClickListener { if (!KannaService.start(this@MainActivity, KannaService.ACTION_SELFTALK)) askPermissions() }
+            if (!recording) add(EditText(this@MainActivity).apply {
+                hint = "Title for this talk (optional)"; setHintTextColor(MUTED); setTextColor(WHITE); textSize = 16f
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES; isSingleLine = true
+                background = bg(BG, 12, Color.parseColor("#333333")); setPadding(dp(14), dp(12), dp(14), dp(12))
+                setText(talkTitle); setSelection(talkTitle.length)
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun afterTextChanged(e: Editable?) { talkTitle = e?.toString() ?: "" }
+                })
             })
-            add(tv("Tap, or say “Hey Kanna, self talk”. Kanna stays silent; pause for a few seconds when you're done.", 13f, MUTED).apply { gravity = Gravity.CENTER })
+            if (!recording) {
+                val all = (prefs.talkTags + talkTags).distinctBy { it.lowercase() }
+                add(chipStrip(all.map { t -> chip(t, t in talkTags) { if (!talkTags.remove(t)) talkTags.add(t); render() } } +
+                    chip("+ Tag", false) { askTag { t -> talkTags.add(t); render() } }))
+            }
+            addView(MicView(this@MainActivity).apply {
+                contentDescription = if (recording) "Stop recording" else "Start self talk"
+                setOnClickListener { currentFocus?.clearFocus(); micTap(selfTalk = true) }
+            }, LinearLayout.LayoutParams(dp(190), dp(190)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            talkStatus = tv(talkLine(), 14f, if (recording) WHITE else MUTED, recording).apply { gravity = Gravity.CENTER }
+            add(talkStatus!!)
+            addView(WaveView(this@MainActivity), LinearLayout.LayoutParams(MATCH_PARENT, dp(56)))
         })
         add(col(6).apply {
             add(h2("Play it back"))
-            add(tv("Mirror — “self talk”: plays straight back", 14f))
-            add(tv("Journal — every talk is kept: “play my talk from yesterday”", 14f))
-            add(tv("Future me — “talk to me tomorrow at 7”: plays at that time", 14f))
+            add(tv("Mirror: plays straight back when you stop", 14f))
+            add(tv("Journal: every talk is kept below", 14f))
+            add(tv("Future me: tap the mic on Today and say “talk to me tomorrow at 7”", 14f))
         })
         add(col(8).apply {
-            add(h2("Your talks"))
-            val talks = Db.get(this@MainActivity).clips("TALK").reversed()
+            add(row().apply { add(h2("Your talks"), 1f); add(tv("tap a name to edit", 12f, MUTED)) })
+            val everything = Db.get(this@MainActivity).clips("TALK").reversed()
+            val used = everything.flatMap { it.tags }.distinctBy { it.lowercase() }
+            if (talkFilter != null && used.none { it.equals(talkFilter, true) }) talkFilter = null
+            if (used.isNotEmpty()) add(chipStrip(listOf(chip("All", talkFilter == null) { talkFilter = null; render() }) +
+                used.map { t -> chip(t, t.equals(talkFilter, true)) { talkFilter = t; render() } }))
+            val talks = talkFilter?.let { f -> everything.filter { c -> c.tags.any { it.equals(f, true) } } } ?: everything
             if (talks.isEmpty()) add(tv("No talks yet.", 14f, MUTED))
             val f = SimpleDateFormat("EEE d MMM, h:mm a", Locale.ENGLISH)
-            for (c in talks) add(clipRow(c, when {
-                c.playAt != null && !c.played -> "Future me, plays ${f.format(Date(c.playAt))}"
-                c.playAt != null -> "Future me · played"
-                else -> "Journal"
-            }))
+            for (c in talks) {
+                val kind = when {
+                    c.playAt != null && !c.played -> "Future me, plays ${f.format(Date(c.playAt))}"
+                    c.playAt != null -> "Future me · played"
+                    else -> "Journal"
+                }
+                val custom = !c.title.startsWith("Talk · ")
+                add(clipRow(c, if (custom) "${f.format(Date(c.created))} · $kind" else kind,
+                    name = if (custom) c.title else c.title.removePrefix("Talk · ")) { editTalk(c) })
+            }
         })
         add(tv("Stays on your phone; never sent to the PC brain.", 12f, MUTED))
+    }
+
+    private fun talkLine(): String = when {
+        LiveMic.mode == LiveMic.Mode.RECORDING && LiveMic.what == "talk" -> "Recording · ${LiveMic.elapsed()}\nPause a few seconds, or tap to stop"
+        LiveMic.mode == LiveMic.Mode.SPEAKING -> "Playing it back · tap to skip"
+        LiveMic.mode != LiveMic.Mode.IDLE -> LiveMic.label()
+        else -> "Tap the mic and start talking. Kanna stays silent."
+    }
+
+    /** Edit a talk's title and tags. */
+    private fun editTalk(c: Clip) {
+        val title = EditText(this).apply {
+            setText(if (c.title.startsWith("Talk · ")) "" else c.title); hint = "Title"; isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        val chosen = linkedSetOf<String>().apply { addAll(c.tags) }
+        val strip = FrameLayout(this)
+        fun drawChips() {
+            strip.removeAllViews()
+            val all = (prefs.talkTags + chosen).distinctBy { it.lowercase() }
+            strip.addView(chipStrip(all.map { t -> chip(t, t in chosen) { if (!chosen.remove(t)) chosen.add(t); drawChips() } } +
+                chip("+ Tag", false) { askTag { t -> chosen.add(t); drawChips() } }))
+        }
+        drawChips()
+        AlertDialog.Builder(this)
+            .setTitle("Edit talk")
+            .setView(col(12).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(title); addView(strip) })
+            .setPositiveButton("Save") { _, _ ->
+                val t = title.text.toString().trim()
+                val name = t.ifBlank { "Talk · " + SimpleDateFormat("EEE d MMM, h:mm a", Locale.ENGLISH).format(Date(c.created)) }
+                Db.get(this).saveClip(c.copy(title = name, tags = chosen.toList())); render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Ask for a new tag name; it's kept for next time. */
+    private fun askTag(done: (String) -> Unit) {
+        val input = EditText(this).apply { hint = "New tag, e.g. Malari"; isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
+        AlertDialog.Builder(this)
+            .setTitle("Add tag")
+            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(input) })
+            .setPositiveButton("Add") { _, _ ->
+                val t = input.text.toString().trim().replace(",", " ").take(24)
+                if (t.isNotEmpty()) { prefs.talkTags = prefs.talkTags + t; done(t) }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------------------------------------------------------------- Quiet
@@ -411,7 +593,7 @@ class MainActivity : Activity() {
             add(toggleRow("Speak only through earphones when quiet", prefs.earphonesOnly) { prefs.earphonesOnly = !prefs.earphonesOnly; render() })
             add(toggleRow("Quiet hours ${prefs.quietStart} – ${prefs.quietEnd}", prefs.quietHours) { prefs.quietHours = !prefs.quietHours; render() })
         })
-        add(tv("You can still whisper “Hey Kanna”. Answers appear as silent notifications.", 13f, MUTED))
+        add(tv("You can still tap the mic and whisper. Answers appear as silent notifications.", 13f, MUTED))
     }
 
     // ---------------------------------------------------------------- Setup
@@ -422,22 +604,15 @@ class MainActivity : Activity() {
             add(tv(label, 13f, MUTED))
             return EditText(this@MainActivity).apply { setText(value); inputType = InputType.TYPE_CLASS_TEXT; textSize = 16f; setTextColor(WHITE) }.also { add(it) }
         }
-        val running = KannaService.instance != null
         add(h1("Setup"))
-        add(tv(buildString {
-            append(if (running) "● Running." else "○ Not running.")
-            if (!has(Manifest.permission.RECORD_AUDIO)) append(" Microphone permission needed.")
-            if (!ModelManager.ready(this@MainActivity)) append(" Wake model not downloaded.")
-        }, 14f, MUTED))
+        add(tv(if (has(Manifest.permission.RECORD_AUDIO)) "Ready. Open Kanna and tap the mic to talk." else "Microphone permission needed.", 14f, MUTED))
         add(button("1. Allow microphone and notifications") { askPermissions() })
-        add(button(if (ModelManager.ready(this@MainActivity)) "2. Wake model downloaded ✓" else "2. Download offline wake model (36 MB, Wi-Fi)") { downloadModel() })
-        add(button("3. Let Kanna run in the background") { batteryExemption() })
-        add(tv("On Realme, also turn on Autostart and set Battery to No restrictions in the phone's app settings.", 13f, MUTED))
-        add(button("4. Check offline speech packs") {
+        add(button("2. Let briefs and reminders play on time") { batteryExemption() })
+        add(tv("On Realme, also set Battery to No restrictions in the phone's app settings, so the 8:30 brief isn't blocked.", 13f, MUTED))
+        add(button("3. Check offline speech packs") {
             runCatching { startActivity(Intent("com.google.android.settings.VOICE_INPUT_SETTINGS")) }
                 .onFailure { runCatching { startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) } }
         })
-        add(button(if (running) "Stop Kanna" else "Start Kanna", primary = !running) { if (running) stopKanna() else startKanna() })
 
         add(h2("Settings"))
         val name = field("Your name", prefs.userName)
@@ -445,8 +620,6 @@ class MainActivity : Activity() {
         val evening = field("Evening wrap time (24h)", prefs.evening)
         val qs = field("Quiet hours start (24h)", prefs.quietStart)
         val qe = field("Quiet hours end (24h)", prefs.quietEnd)
-        val wakeF = field("Wake phrases, comma separated", prefs.wakePhrases)
-        val open = CheckBox(this@MainActivity).apply { text = "Open listening for wake word (if “Hey Kanna” never wakes it)"; setTextColor(WHITE); isChecked = prefs.openWake }.also { add(it) }
         val lang = field("Speech language: en-IN or ta-IN", prefs.language)
         val brainAddr = field("PC brain address (e.g. 192.168.1.10:8765)", prefs.brainAddress)
         val brainKey = field("Brain key", prefs.brainKey)
@@ -454,11 +627,9 @@ class MainActivity : Activity() {
             prefs.userName = name.text.toString().trim().ifBlank { "Kamal" }
             prefs.morning = morning.text.toString().trim(); prefs.evening = evening.text.toString().trim()
             prefs.quietStart = qs.text.toString().trim(); prefs.quietEnd = qe.text.toString().trim()
-            prefs.wakePhrases = wakeF.text.toString(); prefs.openWake = open.isChecked
             prefs.language = lang.text.toString().trim().ifBlank { "en-IN" }
             prefs.brainAddress = brainAddr.text.toString().trim(); prefs.brainKey = brainKey.text.toString().trim().uppercase()
             Scheduler.scheduleDaily(this@MainActivity)
-            if (KannaService.instance != null) { stopKanna(); startKanna() }
             Bus.log("Settings saved")
         })
 
@@ -494,33 +665,10 @@ class MainActivity : Activity() {
         render()
     }
 
-    private fun downloadModel() {
-        if (ModelManager.ready(this)) { Bus.log("Wake model already downloaded"); return }
-        Bus.log("Downloading wake model…")
-        ModelManager.download(this, progress = { if (it % 10 == 0) Bus.log("Downloading… $it%") }) { ok, err ->
-            Bus.log(if (ok) "Wake model ready" else "Download failed: $err")
-            if (ok && KannaService.instance != null) { stopKanna(); startKanna() }
-            render()
-        }
-    }
-
     @SuppressLint("BatteryLife")
     private fun batteryExemption() {
         val pm = sys<PowerManager>()
         if (pm.isIgnoringBatteryOptimizations(packageName)) { Bus.log("Already allowed to run in the background"); return }
         runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
-    }
-
-    private fun startKanna() {
-        if (!has(Manifest.permission.RECORD_AUDIO)) { askPermissions(); return }
-        prefs.enabled = true
-        KannaService.start(this)
-        body.postDelayed({ render() }, 800)
-    }
-
-    private fun stopKanna() {
-        prefs.enabled = false
-        stopService(Intent(this, KannaService::class.java))
-        body.postDelayed({ render() }, 500)
     }
 }

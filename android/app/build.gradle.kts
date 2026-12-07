@@ -11,8 +11,8 @@ android {
         applicationId = "com.kamal.kanna"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 6
+        versionName = "0.5.0"
     }
 
     buildTypes {
@@ -37,9 +37,6 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
-    // Offline wake word (keyword spotting)
-    implementation("com.alphacephei:vosk-android:0.3.47@aar")
-    implementation("net.java.dev.jna:jna:5.13.0@aar")
 
     testImplementation("junit:junit:4.13.2")
 }

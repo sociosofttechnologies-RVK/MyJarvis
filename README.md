@@ -1,10 +1,10 @@
-# Kanna v0.3 — voice companion with a home PC brain
+# Kanna v0.5 — voice companion with a home PC brain
 
-Kanna lives on your phone (Realme Narzo 70) and thinks on your home PC. You say **"Hey Kanna"**, talk in Tamil–English, and it logs, reminds, plans and learns how you work. Everything stays on your phone and PC; nothing goes to the internet.
+Kanna lives on your phone (Realme Narzo 70) and thinks on your home PC. You open the app, tap the mic, talk in Tamil–English, and it logs, reminds, plans and learns how you work. Everything stays on your phone and PC; nothing goes to the internet.
 
 | Part | Folder | Runs on |
 | --- | --- | --- |
-| Phone app (voice, wake word, reminders, briefs, memory) | `android/` | Narzo 70 |
+| Phone app (voice, reminders, briefs, memory) | `android/` | Narzo 70 |
 | Kanna Brain (understanding, linking, priorities with reasons, learning your style, nightly plan) | `pc-brain/` | Your PC, with Ollama |
 
 ---
@@ -22,10 +22,11 @@ The same run also tests the phone logic and the PC brain. If it goes red, copy t
 | Step | In the app |
 | --- | --- |
 | 1 | Allow microphone and notifications |
-| 2 | Download offline wake model (36 MB, Wi-Fi) |
-| 3 | Let Kanna run in the background. Then in phone Settings → Apps → Kanna: **Autostart on**, **Battery: No restrictions** |
-| 4 | Check offline speech packs: download **English (India)** and **Tamil**; install the English (India) voice in Text-to-speech |
-| 5 | Start Kanna |
+| 2 | Let briefs and reminders play on time. Then in phone Settings → Apps → Kanna: **Battery: No restrictions** |
+| 3 | Check offline speech packs: download **English (India)** and **Tamil**; install the English (India) voice in Text-to-speech |
+| — | To talk: open Kanna and tap the red mic (any screen). Tap again to stop. |
+| — | Reminders: the notification has **Comment** (type) and **Voice** (speak). A comment can be a note ("Ravi said Tuesday"), a task ("need to buy pipe tomorrow"), a new reminder ("remind me Friday to pay him"), "remind me again at 6", or "done". |
+| — | Self talk: pick tags (Work, Personal, Ideas… or + Tag) before you tap the mic; filter your talks by tag; tap a talk's name to edit its title and tags. |
 
 ## 3. PC brain setup (one time, about 20 minutes, mostly downloads)
 
@@ -92,7 +93,7 @@ Slap clips and self talks stay on the phone and are never sent to the PC brain.
 
 | Step | When | What |
 | --- | --- | --- |
-| Sync | Every 20 min on home Wi-Fi, after changes, and just before the morning brief | The phone sends its data; the PC sends back priorities, links and the plan |
+| Sync | When you open the app (if 15+ min since the last), after changes, and just before the morning brief | The phone sends its data; the PC sends back priorities, links and the plan |
 | Linking | Each sync | Related entries are joined by meaning (e.g. "call plumber Ravi" ↔ "bathroom leak getting worse") |
 | Priority | Each sync | Score from deadline, project priority, blocking, your slip history, age and your usual hours, with spoken reasons |
 | Learning | Each sync | From what you do: when you log, when you finish each stream, what you let slip, how late tasks run, whether you act on nudges |
@@ -103,8 +104,8 @@ Away from home: everything still works with the v0.1 rules. "Plan my day" and "W
 
 ## Trial checklist (please report)
 
-1. Wake word: does "Hey Kanna" work? (The app's log shows what it heard.)
-2. Background: does it still wake after 30–60 minutes with the screen off?
+1. Mic: tap, speak, does it understand? Does the live effect follow your voice? (The Setup log shows what it heard.)
+2. Self talk: title, record, tap to stop, playback, rename.
 3. Mixed speech: 20 real sentences. Which went to the wrong project or type?
 4. PC brain: does **Test connection** succeed? How long do "Plan my day" answers take?
 5. Morning: did the 08:30 brief say "Here's your plan"?

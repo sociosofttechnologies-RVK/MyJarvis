@@ -60,6 +60,7 @@ data class Clip(
     val playAt: Long? = null,      // TALK: "Future me" time
     val played: Boolean = false,
     val created: Long = 0L,
+    val tags: List<String> = emptyList(),   // TALK: categories like Work, Ideas, Personal
 )
 
 /** What the PC brain last sent: tomorrow's plan and its nudges. */

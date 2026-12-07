@@ -25,8 +25,8 @@ import com.kamal.kanna.core.Reply
 import java.io.File
 
 /**
- * Always-on companion: waits for "Hey Kanna", listens to one command, answers, goes back to waiting.
- * Runs as a microphone foreground service (Android shows a small permanent notification).
+ * Conversation engine, started when you tap the mic in the app. Listens to one command, answers,
+ * and stops itself a little while after the conversation ends. No wake word, no background listening.
  */
 class KannaService : Service() {
 
@@ -34,13 +34,20 @@ class KannaService : Service() {
         const val ACTION_LISTEN = "com.kamal.kanna.LISTEN"
         const val ACTION_STOP = "com.kamal.kanna.STOP"
         const val ACTION_SELFTALK = "com.kamal.kanna.SELFTALK"
+        /** Tap on the mic while Kanna is busy: stop recording / finish listening / stop speaking. */
+        const val ACTION_TAP_STOP = "com.kamal.kanna.TAP_STOP"
+        const val EXTRA_TITLE = "title"
+        const val EXTRA_TAGS = "tags"
+        /** Speak a comment on a reminder (Voice button on the reminder notification). */
+        const val ACTION_COMMENT = "com.kamal.kanna.COMMENT"
         @Volatile var instance: KannaService? = null
             private set
 
-        fun start(ctx: Context, action: String? = null): Boolean {
+        fun start(ctx: Context, action: String? = null, title: String? = null, reminderId: Long? = null, tags: String? = null): Boolean {
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return false
             return try {
-                ContextCompat.startForegroundService(ctx, Intent(ctx, KannaService::class.java).setAction(action)); true
+                ContextCompat.startForegroundService(ctx, Intent(ctx, KannaService::class.java).setAction(action).putExtra(EXTRA_TITLE, title)
+                    .putExtra(EXTRA_TAGS, tags).putExtra(Notifs.EXTRA_REMINDER, reminderId ?: -1L)); true
             } catch (e: Exception) {
                 Bus.log("Could not start Kanna: ${e.message}"); false
             }
@@ -53,14 +60,15 @@ class KannaService : Service() {
     private lateinit var actions: Actions
     private lateinit var speaker: Speaker
     private lateinit var listener: CommandListener
-    private lateinit var wake: WakeEngine
     private lateinit var brain: BrainClient
     private var tone: ToneGenerator? = null
-    private val syncEvery = 20 * 60_000L
-    private val periodicSync = object : Runnable {
-        override fun run() { if (brain.configured()) brain.syncAsync(); main.postDelayed(this, syncEvery) }
-    }
-    private val syncSoon = Runnable { if (brain.configured()) brain.syncAsync() }
+    private var syncPending = false
+    private val syncSoon = Runnable { syncPending = false; if (brain.configured()) brain.syncAsync() }
+    private val idleStop = Runnable { if (!busy && holds == 0) stopSelf() }
+    private var talkTitle: String? = null
+    private var talkTags: String = ""
+    /** The next thing you say is a comment on this reminder. */
+    private var commentFor: Long? = null
     private var busy = false     // in a conversation
     private var holds = 0        // a brief or reminder is playing
 
@@ -77,37 +85,45 @@ class KannaService : Service() {
         speaker = Speaker(this)
         listener = CommandListener(this, prefs)
         brain = BrainClient(this)
-        main.postDelayed(periodicSync, 15_000)
-        wake = WakeEngine { onWake() }
         tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 80) }.getOrNull()
         Scheduler.scheduleDaily(this)
         Scheduler.rescheduleReminders(this)
         Scheduler.rescheduleTalks(this)
-        if (ModelManager.ready(this)) {
-            wake.load(ModelManager.dir(this).path) { ok ->
-                if (ok) { Bus.log("Wake model loaded"); resumeWake() } else status("Wake model failed to load. Use Talk now.")
-            }
-        } else status("Wake model not downloaded. Open the app.")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        goForeground(if (wake.running) "Say “Hey Kanna”" else "Ready")
+        goForeground("Ready")
+        main.removeCallbacks(idleStop)
         when (intent?.action) {
-            ACTION_LISTEN -> main.post { onWake() }
-            ACTION_SELFTALK -> main.post { if (!busy && holds == 0) { busy = true; wake.stop(); act("self talk") } }
-            ACTION_STOP -> { prefs.enabled = false; stopSelf() }
+            ACTION_LISTEN -> main.post { onTap() }
+            ACTION_SELFTALK -> {
+                val title = intent?.getStringExtra(EXTRA_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
+                val tags = intent?.getStringExtra(EXTRA_TAGS) ?: ""
+                main.post { if (!busy && holds == 0) { busy = true; talkTitle = title; talkTags = tags; recordTalk(null) } }
+            }
+            ACTION_COMMENT -> {
+                val id = intent?.getLongExtra(Notifs.EXTRA_REMINDER, -1L) ?: -1L
+                main.post {
+                    if (busy || holds > 0 || id <= 0) return@post
+                    busy = true; commentFor = id
+                    say("What's your comment?") { beep(); main.postDelayed({ listenOnce() }, 250) }
+                }
+            }
+            ACTION_TAP_STOP -> main.post { tapStop() }
+            ACTION_STOP -> stopSelf()
+            else -> main.post { if (!busy) idle() }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         instance = null
-        main.removeCallbacks(periodicSync); main.removeCallbacks(syncSoon)
-        wake.release()
+        main.removeCallbacks(syncSoon); main.removeCallbacks(idleStop)
+        if (syncPending && brain.configured()) brain.syncAsync()
+        LiveMic.set(LiveMic.Mode.IDLE)
         listener.destroy()
         speaker.shutdown()
         tone?.release()
-        Bus.log("Kanna stopped")
         super.onDestroy()
     }
 
@@ -123,47 +139,51 @@ class KannaService : Service() {
 
     // ---------- conversation ----------
 
-    fun resumeWake() {
+    /** Conversation over: go quiet, and stop the service if nothing else happens for a while. */
+    fun idle() {
         busy = false
+        LiveMic.set(LiveMic.Mode.IDLE)
         if (holds > 0) return
-        if (wake.loaded) {
-            wake.start(prefs.phrases(), prefs.openWake)
-            status("Say “Hey Kanna”")
-        } else status("Ready. Tap Talk now.")
+        status("Ready")
+        main.removeCallbacks(idleStop); main.postDelayed(idleStop, 30_000)
     }
 
-    private fun onWake() {
-        if (busy || holds > 0) return
+    /** Mic tapped in the app. */
+    private fun onTap() {
+        if (busy || holds > 0) { tapStop(); return }
         busy = true
-        wake.stop()
+        main.removeCallbacks(idleStop)
         beep()
-        main.postDelayed({ listenOnce() }, 350)
+        main.postDelayed({ listenOnce() }, 300)
     }
 
-    private var useVoskForCommands = false
+    /** Mic tapped while busy: finish what's happening. */
+    private fun tapStop() {
+        when (LiveMic.mode) {
+            LiveMic.Mode.RECORDING -> LiveMic.stopRequested = true
+            LiveMic.Mode.LISTENING -> listener.finish()
+            LiveMic.Mode.SPEAKING -> speaker.skip()
+            else -> if (!busy) idle()
+        }
+    }
 
     private fun listenOnce(onSilence: String = "I didn't catch that.") {
         status("Listening…")
-        val got: (String?) -> Unit = { text ->
-            if (text.isNullOrBlank()) {
-                if (onSilence.isEmpty()) resumeWake() else say(onSilence) { resumeWake() }
-            } else handle(text)
-        }
-        if (useVoskForCommands && wake.loaded) { wake.transcribeOnce(got); return }
+        LiveMic.set(LiveMic.Mode.LISTENING, "command")
         listener.listen { text ->
-            if (text.isNullOrBlank() && listener.lastError in setOf(3, 9) && wake.loaded) {
-                // Android's recogniser couldn't get the mic from the background on this phone: use Kanna's own model.
-                Bus.log("Switching to Kanna's offline transcription for commands (English only)")
-                useVoskForCommands = true
-                wake.transcribeOnce(got)
-            } else got(text)
+            if (text.isNullOrBlank()) {
+                commentFor = null
+                LiveMic.set(LiveMic.Mode.IDLE)
+                if (onSilence.isEmpty()) idle() else say(onSilence) { idle() }
+            } else handle(text)
         }
     }
 
     private fun handle(text: String) {
         Bus.log("You: $text")
+        LiveMic.set(LiveMic.Mode.THINKING)
         // Sentences the rules can't place go to the PC brain first (only when it's reachable on home Wi-Fi).
-        if (brain.configured() && actions.isUnclear(text)) {
+        if (commentFor == null && brain.configured() && actions.isUnclear(text)) {
             status("Thinking…")
             brain.understand(text) { canonical ->
                 if (canonical != null && !canonical.equals(text, ignoreCase = true)) Bus.log("Understood as: $canonical")
@@ -173,30 +193,33 @@ class KannaService : Service() {
     }
 
     private fun act(text: String) {
-        val r = try { actions.handle(text) } catch (e: Exception) {
+        val commentOn = commentFor
+        commentFor = null
+        val r = try { if (commentOn != null) actions.comment(commentOn, text) else actions.handle(text) } catch (e: Exception) {
             Bus.log("Error: ${e.message}"); Reply("Sorry, something went wrong with that.")
         }
+        if (commentOn != null) db.entry(commentOn)?.let { Notifs.reminder(this, it, "✓ ${r.say}") }
         if (r.say.isNotBlank()) Bus.log("Kanna: ${r.say}")
         if (r.alarmsChanged) Scheduler.rescheduleReminders(this)
         Bus.changed()
-        main.removeCallbacks(syncSoon); main.postDelayed(syncSoon, 90_000)
+        main.removeCallbacks(syncSoon); syncPending = true; main.postDelayed(syncSoon, 90_000)
         when (val f = r.follow) {
             is Follow.RecordVoice -> say(r.say) { recordVoice(f.entryId) }
             is Follow.PlayBrief -> playBrief(f.kind)
             is Follow.ListenAgain -> say(r.say) { listenOnce() }
             is Follow.AskBrain -> askBrain(f.kind, f.text)
-            is Follow.RecordTalk -> say(r.say) { recordTalk(f.playAt) }
+            is Follow.RecordTalk -> say(r.say) { talkTitle = null; talkTags = ""; recordTalk(f.playAt) }
             is Follow.PlayTalk -> playTalk(f.selector)
             is Follow.RecordSlap -> say(r.say) { recordSlap(f.projectId, f.stream, f.label) }
-            is Follow.SetPref -> say(r.say) { applyPref(f.key, f.value); resumeWake() }
-            is Follow.Silence, null -> say(r.say) { resumeWake() }
+            is Follow.SetPref -> say(r.say) { applyPref(f.key, f.value); idle() }
+            is Follow.Silence, null -> say(r.say) { idle() }
         }
     }
 
     /** Questions that need thinking go to the PC brain; away from home, answer from the last saved plan and profile. */
     private fun askBrain(kind: String, text: String) {
         if (kind == "teach" && !brain.configured()) {
-            brain.teachLater(text); say("Got it. I'll remember that.") { resumeWake() }; return
+            brain.teachLater(text); say("Got it. I'll remember that.") { idle() }; return
         }
         status("Thinking…")
         say("Let me think.")
@@ -210,7 +233,7 @@ class KannaService : Service() {
                 else -> "I need the home PC for that. Ask me again when you're home."
             }
             Bus.log("Kanna: $say")
-            say(say) { resumeWake() }
+            say(say) { idle() }
         }
     }
 
@@ -218,13 +241,15 @@ class KannaService : Service() {
         beep()
         status("Recording your voice…")
         main.postDelayed({
+            LiveMic.set(LiveMic.Mode.RECORDING, "voice")
             val f = File(File(filesDir, "voice"), "r$entryId.wav")
             VoiceRecorder.record(f) { ok ->
+                LiveMic.set(LiveMic.Mode.IDLE)
                 if (ok) {
                     db.entry(entryId)?.let { db.saveEntry(it.copy(audioPath = f.path)) }
                     Bus.log("Saved your voice for reminder $entryId")
-                    say("Saved in your voice.") { resumeWake() }
-                } else say("I didn't hear anything. The reminder is saved without your voice.") { resumeWake() }
+                    say("Saved in your voice.") { idle() }
+                } else say("I didn't hear anything. The reminder is saved without your voice.") { idle() }
                 Bus.changed()
             }
         }, 450)
@@ -235,15 +260,15 @@ class KannaService : Service() {
         val b = Briefs(db, prefs, prefs.userName, slapOn = prefs.slapOn)
         val items = if (kind == BriefKind.MORNING) b.morning(brain = brain.view()) else b.evening()
         val text = BriefText.save(this, kind.name, items)
-        if (!QuietState.canSpeak(this)) { Notifs.quietText(this, text); resumeWake(); return }
+        if (!QuietState.canSpeak(this)) { Notifs.quietText(this, text); idle(); return }
         fun step(i: Int) {
             if (i >= items.size) {
-                if (kind == BriefKind.EVENING) { beep(); listenOnce(onSilence = "") } else resumeWake()
+                if (kind == BriefKind.EVENING) { beep(); listenOnce(onSilence = "") } else idle()
                 return
             }
             when (val it = items[i]) {
                 is BriefItem.Say -> say(it.text) { step(i + 1) }
-                is BriefItem.Play -> speaker.play(it.path) { step(i + 1) }
+                is BriefItem.Play -> { LiveMic.set(LiveMic.Mode.SPEAKING); speaker.play(it.path) { step(i + 1) } }
                 is BriefItem.Slap -> SlapPlayer.play(this, speaker, it) { step(i + 1) }
             }
         }
@@ -255,7 +280,7 @@ class KannaService : Service() {
     /** Speak, or in Quiet mode show it as a silent notification instead. */
     private fun say(text: String, done: () -> Unit = {}) {
         if (text.isBlank()) { main.post(done); return }
-        if (QuietState.canSpeak(this)) speaker.speak(text, done)
+        if (QuietState.canSpeak(this)) { LiveMic.set(LiveMic.Mode.SPEAKING); speaker.speak(text, done) }
         else { Notifs.quietText(this, text); main.post(done) }
     }
 
@@ -264,20 +289,26 @@ class KannaService : Service() {
     private fun recordTalk(playAt: Long?) {
         beep()
         status("Listening to you…")
+        LiveMic.set(LiveMic.Mode.RECORDING, "talk")   // show the effect straight away
         main.postDelayed({
             val f = File(File(filesDir, "talks"), "talk_${System.currentTimeMillis()}.wav")
-            VoiceRecorder.record(f, maxMs = 5 * 60_000L, silenceMs = 3_500L) { ok ->
-                if (!ok) { say("I didn't hear anything.") { resumeWake() }; return@record }
+            VoiceRecorder.record(f, maxMs = 5 * 60_000L, silenceMs = 3_500L, noSpeechMs = 10_000L) { ok ->
+                LiveMic.set(LiveMic.Mode.IDLE)
+                if (!ok) { say("I didn't hear anything.") { idle() }; return@record }
                 val now = System.currentTimeMillis()
-                val title = "Talk · " + java.text.SimpleDateFormat("EEE d MMM, h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(now))
-                db.saveClip(Clip(kind = "TALK", path = f.path, title = title, playAt = playAt, created = now))
+                val title = talkTitle ?: ("Talk · " + java.text.SimpleDateFormat("EEE d MMM, h:mm a", java.util.Locale.ENGLISH).format(java.util.Date(now)))
+                talkTitle = null
+                val tags = talkTags.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                talkTags = ""
+                db.saveClip(Clip(kind = "TALK", path = f.path, title = title, playAt = playAt, created = now, tags = tags))
                 Bus.changed()
                 if (playAt != null) {
                     Scheduler.rescheduleTalks(this)
-                    say("Saved. Future you will hear it.") { resumeWake() }
+                    say("Saved. Future you will hear it.") { idle() }
                 } else if (QuietState.canSpeak(this)) {
-                    speaker.speak("Here's what you said.") { speaker.play(f.path) { resumeWake() } }
-                } else say("Saved to your talks. Play it with earphones.") { resumeWake() }
+                    LiveMic.set(LiveMic.Mode.SPEAKING)
+                    speaker.speak("Here's what you said.") { speaker.play(f.path) { idle() } }
+                } else say("Saved to your talks. Play it with earphones.") { idle() }
             }
         }, 450)
     }
@@ -293,9 +324,9 @@ class KannaService : Service() {
             else -> talks.lastOrNull()
         }
         when {
-            pick == null -> say("No talk found. Say: self talk.") { resumeWake() }
-            !QuietState.canSpeak(this) -> say("Quiet mode is on. Connect earphones to hear your talk.") { resumeWake() }
-            else -> speaker.speak(pick.title.removePrefix("Talk · ")) { speaker.play(pick.path) { resumeWake() } }
+            pick == null -> say("No talk found. Say: self talk.") { idle() }
+            !QuietState.canSpeak(this) -> say("Quiet mode is on. Connect earphones to hear your talk.") { idle() }
+            else -> { LiveMic.set(LiveMic.Mode.SPEAKING); speaker.speak(pick.title.removePrefix("Talk · ")) { speaker.play(pick.path) { idle() } } }
         }
     }
 
@@ -303,13 +334,15 @@ class KannaService : Service() {
         beep()
         status("Recording your slap…")
         main.postDelayed({
+            LiveMic.set(LiveMic.Mode.RECORDING, "slap")
             val f = File(File(filesDir, "slaps"), "slap_${System.currentTimeMillis()}.wav")
             VoiceRecorder.record(f) { ok ->
-                if (!ok) { say("I didn't hear anything.") { resumeWake() }; return@record }
+                LiveMic.set(LiveMic.Mode.IDLE)
+                if (!ok) { say("I didn't hear anything.") { idle() }; return@record }
                 db.saveClip(Clip(kind = "SLAP", projectId = projectId, stream = stream, path = f.path,
                     title = "Slap · $label", created = System.currentTimeMillis()))
                 Bus.changed()
-                say("Saved. That's your slap for $label.") { resumeWake() }
+                say("Saved. That's your slap for $label.") { idle() }
             }
         }, 450)
     }
@@ -327,7 +360,7 @@ class KannaService : Service() {
 
     fun hold() {
         holds++
-        wake.stop()
+        main.removeCallbacks(idleStop)
         listener.cancel()
     }
 
@@ -337,7 +370,8 @@ class KannaService : Service() {
         if (holds > 0) return
         if (listenAfter) {
             busy = true
+            commentFor = firedReminderId
             main.postDelayed({ beep(); listenOnce(onSilence = "") }, 300)
-        } else resumeWake()
+        } else idle()
     }
 }

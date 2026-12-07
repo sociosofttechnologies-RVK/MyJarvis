@@ -26,6 +26,28 @@ class CoreLogicTest {
         say("Create project Home Maintenance under Personal")
     }
 
+    private fun reminder(): Entry {
+        val home = store.projects().first { it.name == "Home Maintenance" }
+        return store.addEntry(Entry(projectId = home.id, kind = Kind.REMINDER, text = "Call plumber Ravi",
+            dueAt = at(6, 10), hasTime = true, created = now))
+    }
+
+    @Test fun commentOnReminderIsSavedAsLinkedNote() {
+        val r = reminder()
+        assertEquals("Comment saved to Home Maintenance.", actions.comment(r.id, "Ravi said the pipe is cracked", now).say)
+        val note = store.openEntries().first { it.kind == Kind.NOTE }
+        assertTrue(note.text, note.text.contains("(on reminder: Call plumber Ravi)"))
+        assertEquals(r.projectId, note.projectId)
+    }
+
+    @Test fun commentCanBeANewReminderOrCloseThisOne() {
+        val r = reminder()
+        actions.comment(r.id, "Remind me in 2 days to buy the pipe", now)
+        assertEquals(2, store.openEntries().count { it.kind == Kind.REMINDER })
+        assertTrue(actions.comment(r.id, "done", now).say.startsWith("Done"))
+        assertEquals(false, store.entry(r.id)!!.open)
+    }
+
     @Test fun createsProjectsInStreams() {
         assertEquals(3, store.projects().size)
         assertEquals("Personal", store.projects().first { it.name == "Home Maintenance" }.stream)

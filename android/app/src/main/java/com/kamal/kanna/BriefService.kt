@@ -42,7 +42,7 @@ class BriefService : Service() {
                 // Android refused to start audio from the background: fall back to a notification.
                 Bus.log("Could not start speaking: ${e.message}")
                 Notifs.channels(ctx)
-                Notifs.alert(ctx, 50, "Kanna", "Your brief or reminder is ready. Say “Hey Kanna, give me my brief”.")
+                Notifs.alert(ctx, 50, "Kanna", "Your brief or reminder is ready. Open Kanna and tap the mic.")
             }
         }
     }
@@ -120,10 +120,11 @@ class BriefService : Service() {
             val e = db.entry(reminderId)
             if (e == null || !e.open) { finishIfIdle(); return START_NOT_STICKY }
             Bus.log("Reminder: ${e.text}")
+            Notifs.reminder(this, e)
             val items = buildList {
                 if (e.audioPath != null) { add(BriefItem.Say("Reminder, in your own words.")); add(BriefItem.Play(e.audioPath)) }
                 else add(BriefItem.Say("Reminder: ${e.text}."))
-                add(BriefItem.Say("Say done, or remind me again in an hour."))
+                if (KannaService.instance != null) add(BriefItem.Say("Any comment?"))
             }
             Job(items, listenAfter = true, reminderId = e.id)
         }
@@ -135,7 +136,7 @@ class BriefService : Service() {
         // Quiet mode (manual, Silent, Do not disturb or quiet hours) and no earphones: show it instead.
         if (!QuietState.canSpeak(this)) {
             val text = job.items.filterIsInstance<BriefItem.Say>().joinToString(" ") { it.text }
-            Notifs.quietText(this, text, if (job.reminderId != null) 3000 + (job.reminderId % 1000).toInt() else 51)
+            if (job.reminderId == null) Notifs.quietText(this, text, 51)  // reminders already have their own notification
             if (job.reminderId != null) KannaService.instance?.let { it.hold(); it.release(false, job.reminderId) }
             finishIfIdle(); return
         }

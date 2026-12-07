@@ -18,6 +18,7 @@ class Speaker(ctx: Context, private val onReady: (Boolean) -> Unit = {}) : TextT
     private val callbacks = ConcurrentHashMap<String, () -> Unit>()
     private val tts = TextToSpeech(ctx.applicationContext, this)
     private var player: MediaPlayer? = null
+    private var clipDone: (() -> Unit)? = null
     var ready = false
         private set
 
@@ -51,18 +52,28 @@ class Speaker(ctx: Context, private val onReady: (Boolean) -> Unit = {}) : TextT
 
     fun play(path: String, done: () -> Unit) {
         stopClip()
+        clipDone = done
         try {
             player = MediaPlayer().apply {
                 setDataSource(path)
-                setOnCompletionListener { stopClip(); done() }
-                setOnErrorListener { _, _, _ -> stopClip(); done(); true }
+                setOnCompletionListener { stopClip(); clipDone = null; done() }
+                setOnErrorListener { _, _, _ -> stopClip(); clipDone = null; done(); true }
                 prepare()
                 start()
             }
         } catch (e: Exception) {
             Bus.log("Could not play clip: ${e.message}")
-            stopClip(); main.post(done)
+            stopClip(); clipDone = null; main.post(done)
         }
+    }
+
+    /** Skip what's playing now (speech or clip) and carry on with the next step. */
+    fun skip() {
+        tts.stop()
+        val d = clipDone
+        clipDone = null
+        stopClip()
+        d?.let { main.post(it) }
     }
 
     private fun stopClip() {
@@ -72,6 +83,7 @@ class Speaker(ctx: Context, private val onReady: (Boolean) -> Unit = {}) : TextT
 
     fun stop() {
         tts.stop()
+        clipDone = null
         stopClip()
     }
 

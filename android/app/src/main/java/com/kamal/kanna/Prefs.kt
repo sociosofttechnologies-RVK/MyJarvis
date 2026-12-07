@@ -12,13 +12,10 @@ class Prefs(ctx: Context) : NudgeMemory {
     var evening: String
         get() = sp.getString("evening", "21:00")!!
         set(v) = sp.edit().putString("evening", v).apply()
-    var wakePhrases: String
-        get() = sp.getString("wake", "hey kanna, hey kana, hey canna, hey kannan, okay kanna")!!
-        set(v) = sp.edit().putString("wake", v).apply()
-    /** Open listening: Vosk transcribes everything and we look for the phrase. Use if grammar mode never wakes. */
-    var openWake: Boolean
-        get() = sp.getBoolean("openWake", false)
-        set(v) = sp.edit().putBoolean("openWake", v).apply()
+    /** Self-talk categories offered as chips. Custom ones you add are kept here too. */
+    var talkTags: List<String>
+        get() = sp.getString("talkTags", "Work,Personal,Ideas,Plans,Learning,Gratitude")!!.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString("talkTags", v.distinctBy { it.lowercase() }.joinToString(",")).apply()
     /** Speech recognizer language, e.g. en-IN or ta-IN. */
     var language: String
         get() = sp.getString("lang", "en-IN")!!
@@ -26,11 +23,6 @@ class Prefs(ctx: Context) : NudgeMemory {
     var userName: String
         get() = sp.getString("name", "Kamal")!!
         set(v) = sp.edit().putString("name", v).apply()
-    /** The user wants Kanna running (used after reboot). */
-    var enabled: Boolean
-        get() = sp.getBoolean("enabled", false)
-        set(v) = sp.edit().putBoolean("enabled", v).apply()
-
     /** Home PC running Kanna Brain, e.g. 192.168.1.10:8765 (empty = not set up). */
     var brainAddress: String
         get() = sp.getString("brainAddr", "")!!
@@ -90,8 +82,6 @@ class Prefs(ctx: Context) : NudgeMemory {
         get() = sp.getStringSet("sched", emptySet())!!.toSet()
         set(v) = sp.edit().putStringSet("sched", v).apply()
 
-    fun phrases(): List<String> =
-        wakePhrases.split(',').map { it.trim().lowercase() }.filter { it.isNotBlank() }
 
     /** "HH:mm" -> (hour, minute), falling back to the given default if badly typed. */
     fun hm(v: String, dh: Int, dm: Int): Pair<Int, Int> {
