@@ -36,6 +36,9 @@ data class Reply(
  */
 class Actions(private val store: Store, private val zone: ZoneId = ZoneId.systemDefault()) {
     private var undo: (() -> String)? = null
+        set(v) { field = v; if (v != null) changes++ }
+    /** Counts saved changes, so the app can tell whether a command saved something. */
+    private var changes = 0
     private var lastEntryId: Long? = null
     private var pendingLogProject: Long? = null
     var lastFiredReminderId: Long? = null
@@ -130,6 +133,12 @@ class Actions(private val store: Store, private val zone: ZoneId = ZoneId.system
         "slap" -> Reply(if (c.value == "on") "Slap Me mode on. Your own voice will push you." else "Slap Me mode off.", Follow.SetPref("slap", c.value))
         "slapLevel" -> Reply("Slap level set to ${c.value}.", Follow.SetPref("slapLevel", c.value))
         else -> Reply(if (c.value == "on") "Quiet mode on. I'll show instead of speaking." else "Quiet mode off. I'll speak again.", Follow.SetPref("quiet", c.value))
+    }
+
+    /** True when this looks like something you're still telling (an update, note, reminder), so Kanna keeps listening for more. */
+    fun expectsMore(raw: String): Boolean = when (Parser.parse(raw)) {
+        is Cmd.Log, is Cmd.Note, is Cmd.Remind -> true
+        else -> false
     }
 
     /** True when the rules would only drop this sentence into the Inbox: worth asking the PC brain to understand it. */
@@ -337,6 +346,35 @@ class Actions(private val store: Store, private val zone: ZoneId = ZoneId.system
         }
         val more = if (items.size > 6) ". And ${items.size - 6} more." else "."
         return Reply("${items.size} open for $scope: $list$more")
+    }
+
+    /** Where things stand before a command; pass it to [confirmLine] afterwards. */
+    data class Mark(val changes: Int, val lastEntry: Long?)
+    fun mark() = Mark(changes, lastEntryId)
+
+    /**
+     * If the command since [m] saved something, the sentence to read it back before keeping it
+     * ("Malari, task: start payment integration, tomorrow. Shall I save it?"); null when nothing was saved.
+     */
+    fun confirmLine(m: Mark, r: Reply, nowMs: Long = System.currentTimeMillis()): String? {
+        if (changes == m.changes || undo == null) return null
+        val now = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+        val e = lastEntryId?.takeIf { it != m.lastEntry }?.let { store.entry(it) }
+            ?: return "${r.say.trim().trimEnd('.')}. Shall I save it?"
+        val where = projectName(e.projectId) ?: "Inbox"
+        val what = when (e.kind) {
+            Kind.TASK -> "task"; Kind.REMINDER -> "reminder"; Kind.BLOCKER -> "blocker"; Kind.NOTE -> "note"; else -> "update"
+        }
+        val due = e.dueAt?.let { ", " + whenWords(it, e.hasTime, now) } ?: ""
+        return "$where, $what: ${e.text.trim().trimEnd('.')}$due. Shall I save it?"
+    }
+
+    /** You said no to the read-back: take the last change back. */
+    fun discard(): Boolean {
+        val u = undo ?: return false
+        undo = null
+        u()
+        return true
     }
 
     private fun doUndo(): Reply {

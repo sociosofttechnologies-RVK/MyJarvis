@@ -250,7 +250,14 @@ class MainActivity : Activity() {
         fab.visibility = if (onTalk) View.GONE else View.VISIBLE
         livePanel.visibility = if (active && !onTalk) View.VISIBLE else View.GONE
         liveText.text = LiveMic.label()
-        liveTime.text = if (LiveMic.micOpen) "${LiveMic.elapsed()} · tap the mic to stop" else if (LiveMic.mode == LiveMic.Mode.SPEAKING) "tap the mic to skip" else ""
+        val heard = LiveMic.heard
+        liveTime.text = when {
+            LiveMic.micOpen && LiveMic.what == "confirm" -> "say yes to save, no to drop, or say it again"
+            LiveMic.micOpen && heard.isNotEmpty() -> "“…${heard.takeLast(70)}”\nsay “done” or tap the mic when finished"
+            LiveMic.micOpen -> "${LiveMic.elapsed()} · tap the mic to stop"
+            LiveMic.mode == LiveMic.Mode.SPEAKING -> "tap the mic to skip"
+            else -> ""
+        }
         talkStatus?.text = talkLine()
     }
 
@@ -277,7 +284,7 @@ class MainActivity : Activity() {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !prefs.onlineSpeech)
             putExtra(RecognizerIntent.EXTRA_PROMPT, if (reminderId > 0) "Your comment" else "Talk to Kanna")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
@@ -654,9 +661,15 @@ class MainActivity : Activity() {
                 .onFailure { runCatching { startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) } }
         })
         add(h2("Voice input"))
+        add(toggleRow("Confirm before saving", prefs.confirmSaves) { prefs.confirmSaves = !prefs.confirmSaves; render() })
+        add(tv(if (prefs.confirmSaves) "Kanna reads back what it understood (project, task or note, date) and saves only when you say yes. Say no to drop it, or just say it again to replace it."
+            else "Kanna saves straight away; say “undo” to take it back.", 13f, MUTED))
+        add(toggleRow("Accurate speech (online)", prefs.onlineSpeech) { prefs.onlineSpeech = !prefs.onlineSpeech; render() })
+        add(tv(if (prefs.onlineSpeech) "Uses Google's online speech-to-text when you have internet, offline when you don't. Only the audio of what you say to Kanna goes to Google; your projects and notes stay on the phone and PC."
+            else "Offline only: audio never leaves the phone, but recognition is weaker.", 13f, MUTED))
         add(toggleRow("Use Google's voice box", prefs.voicePopup) { prefs.voicePopup = !prefs.voicePopup; render() })
         add(tv(if (prefs.voicePopup) "Tap the mic → Google's box opens → speak → Kanna acts on it. Turn off to try Kanna's own listener again."
-            else "Kanna's own listener: tap the mic and speak; it waits up to 8 seconds for you to start. If it can't work on this phone, Kanna switches to Google's voice box by itself.", 13f, MUTED))
+            else "Kanna's own listener: tap the mic and speak; it waits up to 8 seconds for you to start. If it fails, Kanna tells you why and you can just tap again.", 13f, MUTED))
 
         add(h2("Settings"))
         val name = field("Your name", prefs.userName)

@@ -20,10 +20,22 @@ class Prefs(ctx: Context) : NudgeMemory {
     var language: String
         get() = sp.getString("lang", "en-IN")!!
         set(v) = sp.edit().putString("lang", v).apply()
-    /** Use Google's voice box (popup) instead of the built-in listener; switched on automatically if the phone's speech engine fails. */
+    /** Use Google's voice box (popup) instead of the built-in listener. Only ever set by you in Setup. */
     var voicePopup: Boolean
-        get() = sp.getBoolean("voicePopup", false)
-        set(v) = sp.edit().putBoolean("voicePopup", v).apply()
+        get() {
+            // v0.6 switched this on by itself after one failure and never switched back: undo that once.
+            if (!sp.getBoolean("popupReset7", false)) sp.edit().putBoolean("popupReset7", true).putBoolean("voicePopup", false).apply()
+            return sp.getBoolean("voicePopup", false)
+        }
+        set(v) = sp.edit().putBoolean("popupReset7", true).putBoolean("voicePopup", v).apply()
+    /** Read back what Kanna understood and save only after you say yes. */
+    var confirmSaves: Boolean
+        get() = sp.getBoolean("confirmSaves", true)
+        set(v) = sp.edit().putBoolean("confirmSaves", v).apply()
+    /** Online speech recognition when there's internet (more accurate); offline otherwise. Audio goes to Google only for speech-to-text. */
+    var onlineSpeech: Boolean
+        get() = sp.getBoolean("onlineSpeech", true)
+        set(v) = sp.edit().putBoolean("onlineSpeech", v).apply()
     var userName: String
         get() = sp.getString("name", "Kamal")!!
         set(v) = sp.edit().putString("name", v).apply()

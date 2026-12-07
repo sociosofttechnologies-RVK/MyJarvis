@@ -21,6 +21,7 @@ import com.kamal.kanna.core.BriefKind
 import com.kamal.kanna.core.Briefs
 import com.kamal.kanna.core.Clip
 import com.kamal.kanna.core.ClipItem
+import com.kamal.kanna.core.Dialog
 import com.kamal.kanna.core.Follow
 import com.kamal.kanna.core.Reply
 import java.io.File
@@ -180,20 +181,19 @@ class KannaService : Service() {
     }
 
     /** Listen for one command. You get up to 8 seconds to start talking; tap the mic to finish early. */
+    /**
+     * Listen to what you say. Short commands ("read my tasks") act straight away. Updates, notes and reminders keep
+     * listening through pauses until you say "done" or "that's it", tap the mic, or stay quiet for about 7 seconds.
+     */
     private fun listenOnce(onSilence: String = "I didn't catch that.") {
         if (prefs.voicePopup) { usePopup(); return }
-        status("Listening…")
-        LiveMic.set(LiveMic.Mode.LISTENING, "command")
-        listener.listen { text ->
+        val parts = mutableListOf<String>()
+        fun finish(saidDoneAlone: Boolean) {
+            val text = parts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            LiveMic.heard = ""
             when {
-                !text.isNullOrBlank() -> handle(text)
-                listener.fatal -> {
-                    // The phone's speech engine can't be used: switch to Google's voice box from now on.
-                    Bus.log("Speech engine not usable: ${listener.reason}. Switching to Google's voice box (Setup → Voice input to change).")
-                    prefs.voicePopup = true
-                    LiveMic.set(LiveMic.Mode.IDLE)
-                    say("My listener isn't working on this phone, so I'll open Google's voice box.") { usePopup() }
-                }
+                text.isNotEmpty() -> handle(text)
+                saidDoneAlone && commentFor != null -> handle("done")   // "done" on a reminder closes it
                 else -> {
                     commentFor = null
                     LiveMic.set(LiveMic.Mode.IDLE)
@@ -201,6 +201,29 @@ class KannaService : Service() {
                 }
             }
         }
+        fun next() {
+            status(if (parts.isEmpty()) "Listening…" else "Go on… say “done” when finished")
+            LiveMic.set(LiveMic.Mode.LISTENING, "command")
+            listener.listen(windowMs = if (parts.isEmpty()) 8_000L else 7_000L) { text ->
+                when {
+                    !text.isNullOrBlank() -> {
+                        val (keep, stop) = Dialog.split(text)
+                        if (keep.isNotBlank()) { parts += keep; LiveMic.heard = parts.joinToString(" "); Bus.changed() }
+                        val sofar = parts.joinToString(" ")
+                        val more = sofar.isNotEmpty() && (commentFor != null || actions.expectsMore(sofar))
+                        if (stop || listener.stoppedByUser || !more) finish(stop && parts.isEmpty()) else next()
+                    }
+                    listener.fatal && parts.isEmpty() -> {
+                        // Tell you what went wrong this time; nothing is switched permanently.
+                        commentFor = null
+                        LiveMic.set(LiveMic.Mode.IDLE)
+                        say("I couldn't listen: ${listener.reason}.") { idle() }
+                    }
+                    else -> finish(false)   // a long pause also ends it
+                }
+            }
+        }
+        next()
     }
 
     /** Ask the screen to open Google's voice box; what it hears comes back as ACTION_TEXT. */
@@ -227,14 +250,14 @@ class KannaService : Service() {
     private fun act(text: String) {
         val commentOn = commentFor
         commentFor = null
+        val mark = actions.mark()
         val r = try { if (commentOn != null) actions.comment(commentOn, text) else actions.handle(text) } catch (e: Exception) {
             Bus.log("Error: ${e.message}"); Reply("Sorry, something went wrong with that.")
         }
-        if (commentOn != null) db.entry(commentOn)?.let { Notifs.reminder(this, it, "✓ ${r.say}") }
-        if (r.say.isNotBlank()) Bus.log("Kanna: ${r.say}")
-        if (r.alarmsChanged) Scheduler.rescheduleReminders(this)
-        Bus.changed()
-        main.removeCallbacks(syncSoon); syncPending = true; main.postDelayed(syncSoon, 90_000)
+        // Something was saved: read it back and keep it only if you say yes.
+        val check = if (prefs.confirmSaves && (r.follow == null || r.follow is Follow.Silence)) actions.confirmLine(mark, r) else null
+        if (check != null) { Bus.changed(); confirm(check, r, commentOn); return }
+        committed(r, commentOn)
         when (val f = r.follow) {
             is Follow.RecordVoice -> say(r.say) { recordVoice(f.entryId) }
             is Follow.PlayBrief -> playBrief(f.kind)
@@ -246,6 +269,52 @@ class KannaService : Service() {
             is Follow.SetPref -> say(r.say) { applyPref(f.key, f.value); idle() }
             is Follow.Silence, null -> say(r.say) { idle() }
         }
+    }
+
+    /** A change is kept: tell the notification, alarms and the PC brain. */
+    private fun committed(r: Reply, commentOn: Long?) {
+        if (commentOn != null) db.entry(commentOn)?.let { Notifs.reminder(this, it, "✓ ${r.say}") }
+        if (r.say.isNotBlank()) Bus.log("Kanna: ${r.say}")
+        if (r.alarmsChanged) Scheduler.rescheduleReminders(this)
+        Bus.changed()
+        main.removeCallbacks(syncSoon); syncPending = true; main.postDelayed(syncSoon, 90_000)
+    }
+
+    /** Read back what was understood; yes keeps it, no takes it back, anything else replaces it. */
+    private fun confirm(line: String, r: Reply, commentOn: Long?, again: Boolean = false) {
+        Bus.log("Kanna: $line")
+        say(line) {
+            beep()
+            status("Yes or no?")
+            LiveMic.set(LiveMic.Mode.LISTENING, "confirm")
+            main.postDelayed({
+                listener.listen(windowMs = 7_000L) { ans ->
+                    LiveMic.set(LiveMic.Mode.THINKING)
+                    when (if (ans.isNullOrBlank()) null else Dialog.answer(ans)) {
+                        true -> { Bus.log("You: $ans"); committed(r, commentOn); say("Saved.") { idle() } }
+                        false -> { Bus.log("You: $ans"); dropIt(commentOn); say("Okay, not saved.") { idle() } }
+                        null -> when {
+                            !ans.isNullOrBlank() -> {
+                                // You said something else: take this one back and use what you just said instead.
+                                Bus.log("You (instead): $ans")
+                                dropIt(commentOn)
+                                commentFor = commentOn
+                                handle(ans)
+                            }
+                            !again -> confirm("Shall I save it? Say yes or no.", r, commentOn, again = true)
+                            else -> { dropIt(commentOn); say("Not saved. Tap the mic to say it again.") { idle() } }
+                        }
+                    }
+                }
+            }, 250)
+        }
+    }
+
+    private fun dropIt(commentOn: Long?) {
+        if (actions.discard()) Bus.log("Not saved")
+        Scheduler.rescheduleReminders(this)
+        if (commentOn != null) db.entry(commentOn)?.let { Notifs.reminder(this, it) }
+        Bus.changed()
     }
 
     /** Questions that need thinking go to the PC brain; away from home, answer from the last saved plan and profile. */

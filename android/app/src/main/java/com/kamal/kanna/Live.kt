@@ -24,6 +24,8 @@ object LiveMic {
         private set
     /** Your voice level, 0..1, updated about 10 times a second while the mic is open. */
     @Volatile var level = 0f
+    /** What Kanna has heard so far while you're still talking (shown on screen). */
+    @Volatile var heard = ""
     /** Set by the screen when you tap Stop during a recording. */
     @Volatile var stopRequested = false
 
@@ -36,6 +38,7 @@ object LiveMic {
         mode = m; this.what = what; since = System.currentTimeMillis()
         if (m != Mode.RECORDING) stopRequested = false
         if (m != Mode.LISTENING && m != Mode.RECORDING) { level = 0f; history.fill(0f) }
+        if (m == Mode.IDLE) heard = ""
         Bus.changed()
     }
 
@@ -61,7 +64,7 @@ object LiveMic {
     }
 
     fun label(): String = when (mode) {
-        Mode.LISTENING -> "Listening…"
+        Mode.LISTENING -> when (what) { "confirm" -> "Yes or no?"; else -> if (heard.isEmpty()) "Listening…" else "Go on… say “done”" }
         Mode.RECORDING -> when (what) { "talk" -> "Recording your talk"; "slap" -> "Recording your slap"; else -> "Recording your voice" }
         Mode.THINKING -> "Thinking…"
         Mode.SPEAKING -> "Kanna is speaking"

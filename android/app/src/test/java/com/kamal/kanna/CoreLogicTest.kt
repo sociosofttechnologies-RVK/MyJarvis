@@ -283,4 +283,48 @@ class CoreLogicTest {
         assertTrue(Parser.parse("play morning brief") is Cmd.Brief)
         assertTrue(actions.localAnswer("how is Malari going", now)!!.startsWith("Malari"))
     }
+
+    // ---------- confirm before saving, "done" / "that's it" ----------
+
+    @Test fun readsBackTaskBeforeSavingAndNoTakesItBack() {
+        val m = actions.mark()
+        val r = say("Malari need to start payment integration tomorrow")
+        val line = actions.confirmLine(m, r, now)
+        assertEquals("Malari, task: Start payment integration, tomorrow. Shall I save it?", line)
+        assertEquals(1, store.openEntries().count { it.kind == Kind.TASK })
+        assertTrue(actions.discard())
+        assertEquals(0, store.openEntries().count { it.kind == Kind.TASK })
+    }
+
+    @Test fun readsBackNewProjectAndNothingForQuestions() {
+        val m = actions.mark()
+        val r = say("Create project Kanna under Personal")
+        assertEquals("Created Kanna in Personal. Shall I save it?", actions.confirmLine(m, r, now))
+        val m2 = actions.mark()
+        val q = say("what's pending in Malari")
+        assertEquals(null, actions.confirmLine(m2, q, now))
+    }
+
+    @Test fun stopPhrasesEndDictation() {
+        assertEquals("" to true, Dialog.split("done"))
+        assertEquals("" to true, Dialog.split("That's it."))
+        assertEquals("Malari need to fix login" to true, Dialog.split("Malari need to fix login, that's it"))
+        assertEquals("onboarding screens done" to false, Dialog.split("onboarding screens done"))
+        assertEquals("pay the electrician" to false, Dialog.split("pay the electrician"))
+    }
+
+    @Test fun yesNoOrCorrection() {
+        assertEquals(true, Dialog.answer("Yes"))
+        assertEquals(true, Dialog.answer("ok save it"))
+        assertEquals(true, Dialog.answer("aama"))
+        assertEquals(false, Dialog.answer("No"))
+        assertEquals(false, Dialog.answer("venda"))
+        assertEquals(null, Dialog.answer("Bharath need to fix the login page"))
+    }
+
+    @Test fun updatesKeepListeningQuestionsDont() {
+        assertTrue(actions.expectsMore("Malari onboarding screens are ready"))
+        assertTrue(actions.expectsMore("remind me tomorrow to call Ravi"))
+        assertEquals(false, actions.expectsMore("read my tasks"))
+    }
 }
