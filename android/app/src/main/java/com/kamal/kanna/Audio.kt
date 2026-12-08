@@ -172,45 +172,81 @@ class CommandListener(private val ctx: Context, private val prefs: Prefs) {
     fun destroy() { runCatching { sr?.destroy() }; sr = null }
 }
 
-/** Records your own voice to a WAV file, stopping after a pause or a tap on Stop. Feeds the live level to the screen. */
+/** One recording: whether it holds speech, how long it is, and the speech with long pauses squeezed (for writing the words). */
+class Recording(val ok: Boolean, val durationMs: Long, val speechPcm: ByteArray)
+
+/**
+ * Records your own voice to a WAV file, stopping after a pause or a tap on Stop. Feeds the live level to the screen.
+ *
+ * v0.8 fixes: the loudness bar now follows the room (it was fixed at a level a quiet voice on the Narzo never reached,
+ * so recordings were thrown away as "nothing heard"), and tapping Stop keeps what you said instead of discarding it.
+ */
 object VoiceRecorder {
+    fun record(file: File, maxMs: Long = 20_000, silenceMs: Long = 1_800, noSpeechMs: Long = 6_000, onDone: (Boolean) -> Unit) =
+        capture(file, maxMs, silenceMs, noSpeechMs) { onDone(it.ok) }
+
     @SuppressLint("MissingPermission")
-    fun record(file: File, maxMs: Long = 20_000, silenceMs: Long = 1_800, noSpeechMs: Long = 6_000, onDone: (Boolean) -> Unit) {
+    fun capture(file: File, maxMs: Long, silenceMs: Long, noSpeechMs: Long, onDone: (Recording) -> Unit) {
         thread(name = "voice-rec") {
             val rate = 16000
-            var ok = false
+            var result = Recording(false, 0L, ByteArray(0))
             try {
                 val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, rate))
                 val pcm = ByteArrayOutputStream()
+                val speech = ByteArrayOutputStream()
+                val quietTail = ArrayDeque<ByteArray>()   // last ~0.5 s of a pause, kept so words aren't clipped
                 val buf = ShortArray(1600) // 100 ms
                 val bb = ByteBuffer.allocate(buf.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                LiveMic.stopRequested = false
                 rec.startRecording()
                 val start = System.currentTimeMillis()
-                var noise = 0.0; var frames = 0
-                var heard = false; var lastLoud = start
+                var noise = -1.0; var frames = 0
+                var loudFrames = 0; var lastLoud = start
+                var tapped = false
                 while (true) {
                     val n = rec.read(buf, 0, buf.size)
                     if (n <= 0) break
-                    bb.clear(); for (i in 0 until n) bb.putShort(buf[i]); pcm.write(bb.array(), 0, n * 2)
+                    bb.clear(); for (i in 0 until n) bb.putShort(buf[i])
+                    val chunk = bb.array().copyOf(n * 2)
+                    pcm.write(chunk)
                     var sum = 0.0; for (i in 0 until n) sum += buf[i].toDouble() * buf[i]
                     val rms = sqrt(sum / n)
                     LiveMic.fromRms(rms)
                     val now = System.currentTimeMillis()
-                    if (frames < 3) { noise += rms / 3; frames++; continue }
-                    if (rms > maxOf(500.0, noise * 2.5)) { heard = true; lastLoud = now }
-                    if (LiveMic.stopRequested) { LiveMic.stopRequested = false; break }
+                    frames++
+                    // Room noise: follows quiet moments quickly, loud ones very slowly.
+                    noise = when { noise < 0 -> rms; rms < noise -> noise * 0.6 + rms * 0.4; else -> noise * 0.995 + rms * 0.005 }
+                    val loud = frames > 2 && rms > maxOf(220.0, minOf(noise * 2.2, 1800.0))
+                    if (loud) {
+                        loudFrames++; lastLoud = now
+                        while (quietTail.isNotEmpty()) speech.write(quietTail.removeFirst())
+                        speech.write(chunk)
+                    } else if (loudFrames > 0) {
+                        if (now - lastLoud <= 600) speech.write(chunk) else { quietTail.addLast(chunk); if (quietTail.size > 4) quietTail.removeFirst() }
+                    }
+                    if (LiveMic.stopRequested) { LiveMic.stopRequested = false; tapped = true; break }
                     if (now - start > maxMs) break
-                    if (heard && now - lastLoud > silenceMs) break
-                    if (!heard && now - start > noSpeechMs) break
+                    if (loudFrames >= 3 && now - lastLoud > silenceMs) break
+                    if (loudFrames < 3 && now - start > noSpeechMs) break
                 }
                 rec.stop(); rec.release()
-                if (heard) { writeWav(file, pcm.toByteArray(), rate); ok = true }
+                val bytes = pcm.toByteArray()
+                val duration = bytes.size / 32L
+                // Keep it if you spoke, or if you tapped Stop after at least a second of anything at all.
+                val keep = loudFrames >= 3 || (tapped && duration >= 1000 && loudFrames >= 1)
+                if (keep) {
+                    // trim the long silence at the end
+                    val cut = if (!tapped && loudFrames >= 3) minOf(bytes.size, ((lastLoud - start + 700) * 32).toInt().coerceAtLeast(0)) else bytes.size
+                    writeWav(file, bytes.copyOf(cut.coerceAtLeast(3200).coerceAtMost(bytes.size)), rate)
+                    result = Recording(true, cut / 32L, speech.toByteArray())
+                }
+                Bus.log("Recorded ${duration / 1000}s, speech frames $loudFrames, noise ${noise.toInt()}${if (keep) "" else " (nothing kept)"}")
             } catch (e: Exception) {
                 Bus.log("Recording failed: ${e.message}")
             }
-            mainHandler.post { onDone(ok) }
+            mainHandler.post { onDone(result) }
         }
     }
 
@@ -221,5 +257,107 @@ object VoiceRecorder {
         h.put("fmt ".toByteArray()); h.putInt(16); h.putShort(1); h.putShort(1); h.putInt(rate); h.putInt(rate * 2)
         h.putShort(2); h.putShort(16); h.put("data".toByteArray()); h.putInt(pcm.size)
         FileOutputStream(f).use { it.write(h.array()); it.write(pcm) }
+    }
+}
+
+/**
+ * Writes the words of a recording you already made (journal entries keep your voice AND the text).
+ * Android 13+ lets the phone's speech service read audio from the app instead of the mic (EXTRA_AUDIO_SOURCE).
+ * Tries Google's normal service first (online when allowed), then the on-device one. If neither can, the
+ * entry is still saved with your voice and no text.
+ */
+object Transcriber {
+    fun available(): Boolean = Build.VERSION.SDK_INT >= 33
+
+    fun transcribe(ctx: Context, pcm: ByteArray, prefs: Prefs, done: (String?) -> Unit) {
+        if (!available() || pcm.size < 3200) { done(null); return }
+        val order = buildList {
+            val onDevice = Build.VERSION.SDK_INT >= 33 && runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) }.getOrDefault(false)
+            add("default"); if (onDevice) add("ondevice")
+        }.sortedByDescending { it == prefs.transcriber }
+        fun next(i: Int) {
+            if (i >= order.size) { done(null); return }
+            runOne(ctx, pcm, prefs, order[i]) { text ->
+                if (!text.isNullOrBlank()) { prefs.transcriber = order[i]; done(text) } else next(i + 1)
+            }
+        }
+        next(0)
+    }
+
+    @SuppressLint("NewApi")
+    private fun runOne(ctx: Context, pcm: ByteArray, prefs: Prefs, which: String, done: (String?) -> Unit) {
+        var finished = false
+        val parts = mutableListOf<String>()
+        var partial: String? = null
+        var sr: SpeechRecognizer? = null
+        var pipe: Array<android.os.ParcelFileDescriptor>? = null
+        fun end(t: String?) {
+            if (finished) return
+            finished = true
+            runCatching { sr?.destroy() }
+            runCatching { pipe?.get(0)?.close() }
+            val text = (parts.joinToString(" ").ifBlank { null } ?: t ?: partial)?.replace(Regex("\\s+"), " ")?.trim()
+            Bus.log("Words from recording ($which): ${text ?: "none"}")
+            done(text?.ifBlank { null })
+        }
+        try {
+            val r = if (which == "ondevice") SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx) else SpeechRecognizer.createSpeechRecognizer(ctx)
+            sr = r
+            val p = android.os.ParcelFileDescriptor.createPipe(); pipe = p
+            val online = which == "default" && prefs.onlineSpeech
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.language)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !online)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, p[0])
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
+                putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            }
+            r.setRecognitionListener(object : android.speech.RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(b: Bundle?) {
+                    b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { partial = it }
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onSegmentResults(b: Bundle) {
+                    b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let { parts += it; partial = null }
+                }
+                override fun onEndOfSegmentedSession() { mainHandler.post { end(null) } }
+                override fun onResults(results: Bundle?) {
+                    val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    mainHandler.post { end(t) }
+                }
+                override fun onError(error: Int) {
+                    Bus.log("Words from recording ($which): error $error")
+                    mainHandler.post { end(null) }
+                }
+            })
+            r.startListening(intent)
+            // Feed the recording; the pipe blocks until the service reads, so this keeps pace by itself.
+            thread(name = "feed-$which") {
+                try {
+                    android.os.ParcelFileDescriptor.AutoCloseOutputStream(p[1]).use { out ->
+                        var i = 0
+                        while (i < pcm.size && !finished) { val n = minOf(6400, pcm.size - i); out.write(pcm, i, n); i += n }
+                        // a little silence at the end so the last words are finished
+                        out.write(ByteArray(16000))
+                    }
+                } catch (e: Exception) { Bus.log("Feeding recording stopped: ${e.javaClass.simpleName}") }
+            }
+            val limit = 20_000L + pcm.size / 32L
+            mainHandler.postDelayed({ if (!finished) { runCatching { sr?.stopListening() }; mainHandler.postDelayed({ end(null) }, 3000) } }, limit)
+        } catch (e: Exception) {
+            Bus.log("Words from recording ($which) unavailable: ${e.javaClass.simpleName}")
+            end(null)
+        }
     }
 }

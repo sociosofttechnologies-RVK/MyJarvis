@@ -36,6 +36,22 @@ class Prefs(ctx: Context) : NudgeMemory {
     var onlineSpeech: Boolean
         get() = sp.getBoolean("onlineSpeech", true)
         set(v) = sp.edit().putBoolean("onlineSpeech", v).apply()
+    /** Journal categories (each holds sub-categories, stored as projects with this stream). */
+    var categories: List<String>
+        get() = sp.getString("cats", "Work,Personal,Friends,Household")!!.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString("cats", v.distinctBy { it.lowercase() }.joinToString(",")).apply()
+    /** Seconds of silence that end what you're saying (3–5). */
+    var pauseSec: Int
+        get() = sp.getInt("pauseSec", 4).coerceIn(3, 5)
+        set(v) = sp.edit().putInt("pauseSec", v.coerceIn(3, 5)).apply()
+    /** Journal: keep your recorded voice with each entry (the words are written from the recording). */
+    var keepVoice: Boolean
+        get() = sp.getBoolean("keepVoice", true)
+        set(v) = sp.edit().putBoolean("keepVoice", v).apply()
+    /** Which way of writing words from a recording last worked: "", "default" or "ondevice". Tried first next time; never the only one. */
+    var transcriber: String
+        get() = sp.getString("transcriber", "")!!
+        set(v) = sp.edit().putString("transcriber", v).apply()
     var userName: String
         get() = sp.getString("name", "Kamal")!!
         set(v) = sp.edit().putString("name", v).apply()

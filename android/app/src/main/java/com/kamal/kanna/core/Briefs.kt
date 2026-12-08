@@ -117,6 +117,9 @@ class Briefs(
         val blockers = open.filter { it.kind == Kind.BLOCKER }
         if (blockers.isNotEmpty()) out += BriefItem.Say("Still blocked: " + blockers.take(4).joinToString("; ") { label(it, projects) } + more(blockers.size, 4))
 
+        // Journal: last few entries from each sub-category, then what's marked or escalated
+        out += Journal(store, zone).brief(nowMs, todayOnly = false).map { BriefItem.Say(it) }
+
         val risky = live.filter { it.status == Status.AT_RISK || it.status == Status.BLOCKED }
         if (risky.isNotEmpty()) out += BriefItem.Say("Watch: " + risky.joinToString(", ") { "${it.name} is ${Actions.statusWords(it.status)}" } + ".")
 
@@ -149,6 +152,8 @@ class Briefs(
             val ups = todays.filter { it.projectId == p.id && it.kind == Kind.UPDATE }
             if (ups.isNotEmpty()) out += BriefItem.Say("${p.name}: " + ups.joinToString("; ") { Actions.short(it.text) } + ".")
         }
+
+        out += Journal(store, zone).brief(nowMs, todayOnly = true, kinds = setOf(Kind.NOTE)).map { BriefItem.Say(it) }
 
         val missed = store.openEntries().filter {
             it.kind == Kind.REMINDER && it.dueAt != null && it.dueAt < dayEnd && (!it.hasTime || it.dueAt <= nowMs)

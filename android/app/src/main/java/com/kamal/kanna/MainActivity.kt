@@ -36,6 +36,8 @@ import androidx.core.view.WindowInsetsCompat
 import com.kamal.kanna.core.BriefKind
 import com.kamal.kanna.core.Clip
 import com.kamal.kanna.core.Entry
+import com.kamal.kanna.core.Flag
+import com.kamal.kanna.core.Journal
 import com.kamal.kanna.core.Kind
 import com.kamal.kanna.core.Priority
 import com.kamal.kanna.core.Status
@@ -57,6 +59,14 @@ class MainActivity : Activity() {
     private lateinit var liveText: TextView
     private lateinit var liveTime: TextView
     private lateinit var fab: MicView
+    private lateinit var askPanel: LinearLayout
+    private var askShown = -1
+    // Journal screen state
+    private var jCat: String? = null
+    private var jSub: Long? = null
+    private var jDay: LocalDate = LocalDate.now()
+    private var jQuery = ""
+    private var jTalks = false
     private var talkStatus: TextView? = null
     private var tab = "today"
     private var talkTitle = ""
@@ -113,6 +123,12 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         stage.addView(livePanel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(14)) })
+
+        // Yes / No (or pick-one) buttons while Kanna waits for your answer, on every screen
+        askPanel = col(10).apply {
+            background = bg(CARD, 18, RED); setPadding(dp(16), dp(14), dp(16), dp(14)); visibility = View.GONE
+        }
+        stage.addView(askPanel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(112)) })
 
         // Mic button on every screen
         fab = MicView(this).apply { contentDescription = "Talk to Kanna"; setOnClickListener { micTap() } }
@@ -226,7 +242,7 @@ class MainActivity : Activity() {
 
     private fun render() {
         nav.removeAllViews()
-        for ((id, label) in listOf("today" to "Today", "slap" to "Slap Me", "talk" to "Self talk", "quiet" to "Quiet", "setup" to "Setup")) {
+        for ((id, label) in listOf("today" to "Today", "slap" to "Slap Me", "journal" to "Journal", "quiet" to "Quiet", "setup" to "Setup")) {
             nav.add(tv(label, 13f, if (tab == id) WHITE else MUTED, tab == id).apply {
                 gravity = Gravity.CENTER; minHeight = dp(44)
                 if (tab == id) background = bg(LINE, 12)
@@ -238,7 +254,7 @@ class MainActivity : Activity() {
         talkStatus = null
         body.removeAllViews()
         body.addView(when (tab) {
-            "slap" -> slapScreen(); "talk" -> talkScreen(); "quiet" -> quietScreen(); "setup" -> setupScreen(); else -> todayScreen()
+            "slap" -> slapScreen(); "talk" -> talkScreen(); "journal" -> journalScreen(); "quiet" -> quietScreen(); "setup" -> setupScreen(); else -> todayScreen()
         }.also { v -> v.tag = tab; if (keepY != null) v.post { (v as ScrollView).scrollTo(0, keepY) } })
         updateLive()
     }
@@ -248,13 +264,15 @@ class MainActivity : Activity() {
         if (LiveMic.mode != LiveMic.Mode.IDLE && KannaService.instance == null) LiveMic.set(LiveMic.Mode.IDLE)
         val active = LiveMic.mode != LiveMic.Mode.IDLE
         val onTalk = tab == "talk"
+        updateAsk()
         fab.visibility = if (onTalk) View.GONE else View.VISIBLE
         livePanel.visibility = if (active && !onTalk) View.VISIBLE else View.GONE
         liveText.text = LiveMic.label()
         val heard = LiveMic.heard
         liveTime.text = when {
             LiveMic.micOpen && LiveMic.what == "confirm" -> "say yes to save, no to drop, or say it again"
-            LiveMic.micOpen && heard.isNotEmpty() -> "“…${heard.takeLast(70)}”\nsay “done” or tap the mic when finished"
+            LiveMic.micOpen && heard.isNotEmpty() -> "“…${heard.takeLast(70)}”\npause ${prefs.pauseSec} s or tap the mic when finished"
+            LiveMic.micOpen && LiveMic.what == "journal" -> "${LiveMic.elapsed()} · pause ${prefs.pauseSec} s or tap the mic to finish"
             LiveMic.micOpen -> "${LiveMic.elapsed()} · tap the mic to stop"
             LiveMic.mode == LiveMic.Mode.SPEAKING -> "tap the mic to skip"
             else -> ""
@@ -265,6 +283,10 @@ class MainActivity : Activity() {
     private fun micTap(selfTalk: Boolean = false) {
         if (LiveMic.mode != LiveMic.Mode.IDLE) { KannaService.start(this, KannaService.ACTION_TAP_STOP); return }
         if (!has(Manifest.permission.RECORD_AUDIO)) { askPermissions(); return }
+        if (!selfTalk && tab == "journal") {
+            if (!KannaService.start(this, KannaService.ACTION_JOURNAL, sub = jSub)) askPermissions()
+            return
+        }
         if (!selfTalk && prefs.voicePopup) { openVoiceBox(-1L); return }
         val ok = if (selfTalk) KannaService.start(this, KannaService.ACTION_SELFTALK, talkTitle, tags = talkTags.joinToString(","))
             .also { if (it) { talkTitle = ""; talkTags.clear() } }
@@ -609,6 +631,231 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // ---------------------------------------------------------------- Ask (Yes / No buttons)
+
+    private fun updateAsk() {
+        val q = Ask.question
+        if (q == null) { if (askPanel.visibility != View.GONE) askPanel.visibility = View.GONE; askShown = Ask.version; return }
+        if (askShown == Ask.version && askPanel.visibility == View.VISIBLE) return
+        askShown = Ask.version
+        askPanel.removeAllViews()
+        askPanel.add(tv(q, 15f, WHITE, true))
+        val choices = Ask.choices
+        fun send(c: String) { if (!KannaService.start(this, KannaService.ACTION_ANSWER, title = c)) askPermissions() }
+        if (choices.size <= 2) askPanel.add(row(10).apply {
+            choices.forEachIndexed { i, c -> add(button(c, primary = i == 0) { send(c) }, 1f) }
+        }) else {
+            val list = col(8)
+            choices.forEach { c -> list.add(button(c) { send(c) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL; setPadding(dp(14), 0, dp(14), 0) }) }
+            askPanel.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, if (choices.size > 5) dp(300) else WRAP_CONTENT))
+        }
+        askPanel.add(tv("or just say it", 12f, MUTED))
+        askPanel.visibility = View.VISIBLE
+    }
+
+    // ---------------------------------------------------------------- Journal
+
+    private fun journalScreen(): View = screen {
+        val db = Db.get(this@MainActivity)
+        val j = Journal(db)
+        val zone = ZoneId.systemDefault()
+        val now = System.currentTimeMillis()
+        val projects = db.projects()
+        val cats = (prefs.categories + projects.map { it.stream }).distinctBy { it.lowercase() }
+        if (jSub != null && projects.none { it.id == jSub }) jSub = null
+        if (jCat != null && cats.none { it.equals(jCat, true) }) jCat = null
+
+        add(row().apply {
+            add(col(2).apply { add(h1("Journal")); add(tv("Tap the mic and talk. Pause ${prefs.pauseSec} s to finish.", 14f, MUTED)) }, 1f)
+        })
+
+        // where the next entry goes
+        val target = projects.firstOrNull { it.id == jSub }
+        add(row(10).apply {
+            background = bg(if (target != null) Color.parseColor("#2A0A0C") else CARD, 14, if (target != null) RED else Color.parseColor("#333333"))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            add(tv(if (target != null) "Mic saves to ${target.stream} › ${target.name}" else "Start with the name: “Project Impress, met the client…”", 14f, WHITE, target != null), 1f)
+            if (target != null) add(tv("✕", 16f, MUTED).apply { setPadding(dp(8), 0, dp(4), 0); contentDescription = "Clear"; setOnClickListener { jSub = null; render() } })
+        })
+
+        // search
+        add(EditText(this@MainActivity).apply {
+            hint = "Find: name, tag, “yesterday”, “escalated”…"; setHintTextColor(MUTED); setTextColor(WHITE); textSize = 15f
+            isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT
+            background = bg(BG, 12, Color.parseColor("#333333")); setPadding(dp(14), dp(12), dp(14), dp(12))
+            setText(jQuery); setSelection(jQuery.length)
+            setOnEditorActionListener { v, _, _ -> jQuery = v.text.toString(); Found.set("", emptyList()); render(); true }
+        })
+        val found: List<Entry>? = when {
+            jQuery.isNotBlank() -> j.find(jQuery, now, 20)
+            Found.ids.isNotEmpty() -> Found.ids.mapNotNull { db.entry(it) }
+            else -> null
+        }
+        if (found != null) add(col(8).apply {
+            add(row().apply {
+                add(h2("Found ${found.size}" + (jQuery.ifBlank { Found.hint }.takeIf { it.isNotBlank() }?.let { " for “$it”" } ?: "")), 1f)
+                add(tv("Clear", 13f, RED_TEXT, true).apply { setPadding(dp(8), dp(6), dp(4), dp(6)); setOnClickListener { jQuery = ""; Found.set("", emptyList()); render() } })
+            })
+            if (found.isEmpty()) add(tv("Nothing matches.", 14f, MUTED))
+            found.forEachIndexed { i, e -> add(entryRow(e, j, showSub = true, number = i + 1)) }
+        })
+
+        // categories
+        add(chipStrip(listOf(chip("All", jCat == null) { jCat = null; jSub = null; render() }) +
+            cats.map { c -> chip(c, c.equals(jCat, true)) { jCat = c; jSub = null; render() } } +
+            chip("+ Category", false) { askText("New category", "e.g. Friends") { n -> prefs.categories = prefs.categories + n; jCat = n; render() } }))
+
+        // sub-categories
+        val dayStart = jDay.atStartOfDay(zone).toInstant().toEpochMilli()
+        val dayEnd = jDay.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val dayEntries = db.entriesBetween(dayStart, dayEnd)
+        val subs = projects.filter { (jCat == null || it.stream.equals(jCat, true)) && it.status != com.kamal.kanna.core.Status.DONE }
+            .sortedWith(compareBy({ it.stream.lowercase() }, { it.name.lowercase() }))
+        add(col(8).apply {
+            add(row().apply {
+                add(h2(if (jCat == null) "Sub-categories" else "$jCat"), 1f)
+                add(tv("+ Add", 14f, RED_TEXT, true).apply { setPadding(dp(8), dp(6), dp(4), dp(6)); setOnClickListener { addSubDialog(cats) } })
+            })
+            if (subs.isEmpty()) add(tv("None yet. Tap + Add, or tap the mic and say “add Project Impress under Work”.", 14f, MUTED))
+            for (p in subs) {
+                val sel = p.id == jSub
+                val n = dayEntries.count { it.projectId == p.id }
+                val last = db.lastEntryFor(p.id)
+                add(row(10).apply {
+                    background = bg(if (sel) Color.parseColor("#2A0A0C") else CARD, 14, if (sel) RED else null)
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    add(col(2).apply {
+                        add(tv(p.name, 15f, WHITE, true))
+                        add(tv(listOfNotNull(if (jCat == null) p.stream else null, if (n > 0) "$n on this day" else null,
+                            last?.let { "last: " + j.ago(it.created, now) }).joinToString(" · ").ifBlank { "no entries yet" }, 12f, MUTED))
+                    }, 1f)
+                    val flagged = db.allEntries().count { it.projectId == p.id && it.flag != null }
+                    if (flagged > 0) add(tv("⚑ $flagged", 13f, RED_TEXT, true))
+                    setOnClickListener { jSub = if (sel) null else p.id; render() }
+                    contentDescription = "${p.name}${if (sel) ", selected" else ""}"
+                })
+            }
+        })
+
+        // the day's entries
+        add(row(8).apply {
+            add(tv("‹", 22f, WHITE, true).apply { setPadding(dp(12), dp(4), dp(12), dp(4)); contentDescription = "Previous day"; setOnClickListener { jDay = jDay.minusDays(1); render() } })
+            val today = LocalDate.now(zone)
+            add(tv(when (jDay) { today -> "Today"; today.minusDays(1) -> "Yesterday"; else -> jDay.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)) }, 16f, WHITE, true).apply { gravity = Gravity.CENTER }, 1f)
+            add(tv("›", 22f, if (jDay.isBefore(today)) WHITE else LINE, true).apply { setPadding(dp(12), dp(4), dp(12), dp(4)); contentDescription = "Next day"; setOnClickListener { if (jDay.isBefore(today)) { jDay = jDay.plusDays(1); render() } } })
+        })
+        val subIds = subs.map { it.id }.toSet()
+        val shown = dayEntries.filter { e ->
+            when {
+                jSub != null -> e.projectId == jSub
+                jCat != null -> e.projectId in subIds
+                else -> true
+            }
+        }
+        if (shown.isEmpty()) add(tv("Nothing on this day${target?.let { " for ${it.name}" } ?: ""}.", 14f, MUTED))
+        for (e in shown) add(entryRow(e, j, showSub = jSub == null))
+
+        // self talks (older recordings) and voice examples
+        add(col(8).apply {
+            val talks = db.clips("TALK").reversed()
+            add(row().apply {
+                add(h2("Self talks (${talks.size})"), 1f)
+                add(tv(if (jTalks) "Hide" else "Show", 13f, RED_TEXT, true).apply { setPadding(dp(8), dp(6), dp(4), dp(6)); setOnClickListener { jTalks = !jTalks; render() } })
+            })
+            if (jTalks) {
+                val f = SimpleDateFormat("EEE d MMM, h:mm a", Locale.ENGLISH)
+                for (c in talks.take(30)) add(clipRow(c, f.format(Date(c.created)), name = c.title.removePrefix("Talk · ")) { editTalk(c) })
+                add(button("Record a self talk") { tab = "talk"; render() })
+            }
+        })
+        add(card(BG, 14, 12, 4, Color.parseColor("#525252")).apply {
+            add(tv("Say it", 13f, WHITE, true))
+            for (l in listOf("“Add category Friends”", "“Add Project Impress under Work”",
+                "“Project Impress, client wants the logo bigger. Escalate this. Tag design.”",
+                "“Find Project Impress yesterday” · “What did I say about the logo” · “Read back escalated”",
+                "“Journal brief”"))
+                add(tv(l, 13f, Color.parseColor("#E5E5E5")))
+        })
+    }
+
+    private fun entryRow(e: Entry, j: Journal, showSub: Boolean, number: Int? = null): View = row(12).apply {
+        background = bg(CARD, 14, if (e.flag == Flag.ESCALATED) RED else null); setPadding(dp(12), dp(10), dp(12), dp(10))
+        val audio = e.audioPath?.takeIf { java.io.File(it).exists() }
+        addView(tv(if (audio != null) "▶" else (number?.toString() ?: "•"), 15f, if (audio != null) BG else WHITE, true).apply {
+            gravity = Gravity.CENTER; background = bg(if (audio != null) WHITE else LINE, 999); layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            if (audio != null) { contentDescription = "Play"; setOnClickListener { playClip(audio) } }
+        })
+        add(col(3).apply {
+            val secs = audio?.let { (java.io.File(it).length() - 44) / 32000 } ?: 0
+            add(tv(e.text.ifBlank { "Voice entry · ${secs / 60}:%02d".format(secs % 60) }, 15f, WHITE, false))
+            val time = SimpleDateFormat(if (number != null) "EEE d MMM, h:mm a" else "h:mm a", Locale.ENGLISH).format(Date(e.created))
+            add(tv(listOfNotNull(if (showSub) j.path(e.projectId).replace(", ", " › ") else null, time,
+                if (e.kind != com.kamal.kanna.core.Kind.NOTE) e.kind.name.lowercase() else null).joinToString(" · "), 12f, MUTED))
+            if (e.tags.isNotEmpty() || e.flag != null) add(row(6).apply {
+                e.flag?.let { f -> addView(tv(if (f == Flag.ESCALATED) "ESCALATED" else "MARKED", 11f, WHITE, true).apply { background = bg(if (f == Flag.ESCALATED) RED else LINE, 999); setPadding(dp(8), dp(2), dp(8), dp(2)) }) }
+                e.tags.forEach { addView(tv(it, 11f, RED_TEXT, true).apply { background = bg(BG, 999, RED); setPadding(dp(8), dp(2), dp(8), dp(2)) }) }
+            })
+        }, 1f)
+        setOnClickListener { entryMenu(e) }
+    }
+
+    /** Tap an entry: mark, escalate, clear, tags, move, delete. */
+    private fun entryMenu(e: Entry) {
+        val db = Db.get(this)
+        val items = listOfNotNull(
+            if (e.flag != Flag.MARKED) "Mark" else null,
+            if (e.flag != Flag.ESCALATED) "Escalate" else null,
+            if (e.flag != null) "Clear mark" else null,
+            "Edit tags", "Move to…", "Delete")
+        AlertDialog.Builder(this).setTitle(e.text.ifBlank { "Voice entry" }.take(80)).setItems(items.toTypedArray()) { _, i ->
+            when (items[i]) {
+                "Mark" -> { db.saveEntry(e.copy(flag = Flag.MARKED)); render() }
+                "Escalate" -> { db.saveEntry(e.copy(flag = Flag.ESCALATED, priority = Priority.HIGH)); render() }
+                "Clear mark" -> { db.saveEntry(e.copy(flag = null)); render() }
+                "Edit tags" -> askText("Tags (comma separated)", "e.g. design, client", e.tags.joinToString(", ")) { t ->
+                    db.saveEntry(e.copy(tags = t.split(',').map { it.trim() }.filter { it.isNotEmpty() })); render()
+                }
+                "Move to…" -> {
+                    val ps = db.projects().sortedWith(compareBy({ it.stream }, { it.name }))
+                    AlertDialog.Builder(this).setTitle("Move to").setItems(ps.map { "${it.stream} › ${it.name}" }.toTypedArray()) { _, k ->
+                        db.saveEntry(e.copy(projectId = ps[k].id)); render()
+                    }.show()
+                }
+                "Delete" -> AlertDialog.Builder(this).setTitle("Delete this entry?").setMessage("Its recording is deleted too. This can't be undone.")
+                    .setPositiveButton("Delete") { _, _ -> db.deleteEntry(e.id); render() }.setNegativeButton("Cancel", null).show()
+            }
+        }.show()
+    }
+
+    private fun addSubDialog(cats: List<String>) {
+        var cat = jCat ?: cats.firstOrNull() ?: "Work"
+        val name = EditText(this).apply { hint = "Name, e.g. Project Impress"; isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
+        val strip = FrameLayout(this)
+        fun draw() { strip.removeAllViews(); strip.addView(chipStrip(cats.map { c -> chip(c, c == cat) { cat = c; draw() } })) }
+        draw()
+        AlertDialog.Builder(this).setTitle("Add sub-category")
+            .setView(col(12).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(name); addView(strip) })
+            .setPositiveButton("Add") { _, _ ->
+                val n = name.text.toString().trim()
+                if (n.isNotEmpty()) {
+                    val db = Db.get(this)
+                    if (db.projects().none { it.name.equals(n, true) }) {
+                        val p = db.addProject(n, cat, Priority.MEDIUM, System.currentTimeMillis())
+                        jSub = p.id; jCat = cat
+                    } else Bus.log("$n already exists")
+                    render()
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun askText(title: String, hintText: String, value: String = "", done: (String) -> Unit) {
+        val input = EditText(this).apply { hint = hintText; isSingleLine = true; setText(value); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
+        AlertDialog.Builder(this).setTitle(title)
+            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(input) })
+            .setPositiveButton("Save") { _, _ -> val t = input.text.toString().trim().replace(Regex("\\s+"), " "); if (t.isNotEmpty() || value.isNotEmpty()) done(t.take(60)) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     // ---------------------------------------------------------------- Quiet
 
     private fun quietScreen(): View = screen {
@@ -665,6 +912,24 @@ class MainActivity : Activity() {
         add(toggleRow("Confirm before saving", prefs.confirmSaves) { prefs.confirmSaves = !prefs.confirmSaves; render() })
         add(tv(if (prefs.confirmSaves) "Kanna reads back what it understood (project, task or note, date) and saves only when you say yes. Say no to drop it, or just say it again to replace it."
             else "Kanna saves straight away; say “undo” to take it back.", 13f, MUTED))
+        add(col(6).apply {
+            add(tv("Stop listening after a pause of", 15f))
+            add(row(8).apply {
+                for (n in 3..5) {
+                    val sel = prefs.pauseSec == n
+                    add(Button(this@MainActivity).apply {
+                        text = "$n seconds"; isAllCaps = false; textSize = 14f; minHeight = dp(44); stateListAnimator = null
+                        setTextColor(if (sel) BG else MUTED); background = bg(if (sel) WHITE else CARD, 12, if (sel) null else Color.parseColor("#333333"))
+                        setOnClickListener { prefs.pauseSec = n; render() }
+                    }, 1f)
+                }
+            })
+            add(tv("No need to say “done”: stay quiet this long and Kanna takes what you said. Tapping the mic also finishes.", 13f, MUTED))
+        })
+        add(toggleRow("Journal: keep my voice with each entry", prefs.keepVoice) { prefs.keepVoice = !prefs.keepVoice; render() })
+        add(tv(if (!prefs.keepVoice) "Journal entries are saved as words only."
+            else if (Build.VERSION.SDK_INT < 33) "Needs Android 13 or newer; on this phone entries are saved as words only."
+            else "Your recording is kept and its words are written from it. If the words can't be written, the entry is still saved with your voice.", 13f, MUTED))
         add(toggleRow("Accurate speech (online)", prefs.onlineSpeech) { prefs.onlineSpeech = !prefs.onlineSpeech; render() })
         add(tv(if (prefs.onlineSpeech) "Uses Google's online speech-to-text when you have internet, offline when you don't. Only the audio of what you say to Kanna goes to Google; your projects and notes stay on the phone and PC."
             else "Offline only: audio never leaves the phone, but recognition is weaker.", 13f, MUTED))

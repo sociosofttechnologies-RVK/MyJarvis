@@ -1,4 +1,4 @@
-# Kanna v0.5 — voice companion with a home PC brain
+# Kanna v0.8 — voice companion and voice journal, with a home PC brain
 
 Kanna lives on your phone (Realme Narzo 70) and thinks on your home PC. You open the app, tap the mic, talk in Tamil–English, and it logs, reminds, plans and learns how you work. Everything stays on your phone and PC; nothing goes to the internet.
 
@@ -27,6 +27,21 @@ The same run also tests the phone logic and the PC brain. If it goes red, copy t
 | — | To talk: open Kanna and tap the red mic (any screen). Tap again to stop. |
 | — | Reminders: the notification has **Comment** (type) and **Voice** (speak). A comment can be a note ("Ravi said Tuesday"), a task ("need to buy pipe tomorrow"), a new reminder ("remind me Friday to pay him"), "remind me again at 6", or "done". |
 | — | Self talk: pick tags (Work, Personal, Ideas… or + Tag) before you tap the mic; filter your talks by tag; tap a talk's name to edit its title and tags. |
+
+## Journal (v0.8)
+
+Open the **Journal** tab and tap the mic. Talk; stay quiet for your pause (3, 4 or 5 seconds, set in Setup) and Kanna takes it. No need to say “done”.
+
+| Say | What happens |
+| --- | --- |
+| “Add category Friends” | New category (Work, Personal, Friends, Household are there already) |
+| “Add Project Impress under Work” | New sub-category inside Work |
+| “Project Impress, met the client, they want the logo bigger. Escalate this. Tag design.” | Read back → **Yes / No** buttons or say yes / no → saved for today with your voice and the words |
+| Tap a sub-category first, then talk | Entry goes there without saying the name |
+| “Find Project Impress yesterday”, “what did I say about the logo”, “read back escalated”, “design” | Lists matches → say “two” or tap one → plays your voice |
+| “Journal brief” | Last few entries per sub-category, then everything marked or escalated (also in the 8:30 / 21:00 briefs) |
+
+While Kanna reads back, you can also say “put it in Malari”, “escalate it” or “tag client” to change it before saving. Tap any entry to mark, escalate, edit tags, move or delete it. Your voice is kept with each entry on Android 13+; if the words can't be written, the entry is still saved with your voice.
 
 ## 3. PC brain setup (one time, about 20 minutes, mostly downloads)
 

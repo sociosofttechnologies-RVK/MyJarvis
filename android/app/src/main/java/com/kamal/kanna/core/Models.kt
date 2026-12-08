@@ -29,6 +29,8 @@ data class Entry(
     val audioPath: String? = null,
     val missedCount: Int = 0,
     val lastMissedDay: String? = null,
+    val tags: List<String> = emptyList(),   // journal: your own labels ("design", "client")
+    val flag: String? = null,              // journal: Flag.MARKED or Flag.ESCALATED
 )
 
 /** Storage used by the logic. Android implements it with SQLite; tests use InMemoryStore. */
@@ -44,6 +46,8 @@ interface Store {
     fun openEntries(): List<Entry>
     fun entriesSince(ts: Long): List<Entry>
     fun lastEntryFor(projectId: Long): Entry?
+    /** Every entry, oldest first (journal search). */
+    fun allEntries(): List<Entry> = entriesSince(0L)
     /** Behaviour log the PC brain learns from (created, done, snoozed, missed, nudge…). */
     fun logEvent(type: String, entryId: Long?, projectId: Long?, at: Long, info: String = "") {}
     fun clips(kind: String): List<Clip> = emptyList()

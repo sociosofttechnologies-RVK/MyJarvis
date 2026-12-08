@@ -14,7 +14,7 @@ import com.kamal.kanna.core.Status
 import com.kamal.kanna.core.Store
 
 /** All data lives in this SQLite file on the phone. Nothing is sent anywhere. */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", null, 4), Store {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", null, 5), Store {
 
     companion object {
         @Volatile private var inst: Db? = null
@@ -29,7 +29,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
         db.execSQL(
             "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER, kind TEXT NOT NULL, " +
                 "text TEXT NOT NULL, priority TEXT NOT NULL, due_at INTEGER, has_time INTEGER NOT NULL, open INTEGER NOT NULL, " +
-                "created INTEGER NOT NULL, done_at INTEGER, audio_path TEXT, missed_count INTEGER NOT NULL DEFAULT 0, last_missed_day TEXT)"
+                "created INTEGER NOT NULL, done_at INTEGER, audio_path TEXT, missed_count INTEGER NOT NULL DEFAULT 0, last_missed_day TEXT, " +
+                "tags TEXT NOT NULL DEFAULT '', flag TEXT)"
         )
         db.execSQL("CREATE INDEX idx_entries_open ON entries(open)")
         db.execSQL("CREATE INDEX idx_entries_created ON entries(created)")
@@ -41,6 +42,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
         if (oldVersion < 2) createEvents(db)
         if (oldVersion < 3) createClips(db)
         if (oldVersion < 4 && oldVersion >= 3) db.execSQL("ALTER TABLE clips ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+        if (oldVersion < 5) {
+            // v0.8 journal: tags and marked/escalated on entries
+            runCatching { db.execSQL("ALTER TABLE entries ADD COLUMN tags TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE entries ADD COLUMN flag TEXT") }
+        }
     }
 
     private fun createClips(db: SQLiteDatabase) {
@@ -159,8 +165,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
     }
 
     override fun deleteEntry(id: Long) {
+        entry(id)?.audioPath?.let { p -> if (p.contains("/journal/")) runCatching { java.io.File(p).delete() } }
         writableDatabase.delete("entries", "id=?", arrayOf(id.toString()))
     }
+
+    override fun allEntries(): List<Entry> = query("SELECT * FROM entries ORDER BY created")
+    fun entriesBetween(from: Long, to: Long): List<Entry> =
+        query("SELECT * FROM entries WHERE created>=? AND created<? ORDER BY created DESC", from.toString(), to.toString())
 
     override fun openEntries(): List<Entry> = query("SELECT * FROM entries WHERE open=1 ORDER BY created")
     override fun entriesSince(ts: Long): List<Entry> = query("SELECT * FROM entries WHERE created>=? ORDER BY created", ts.toString())
@@ -181,6 +192,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
         if (e.audioPath == null) putNull("audio_path") else put("audio_path", e.audioPath)
         put("missed_count", e.missedCount)
         if (e.lastMissedDay == null) putNull("last_missed_day") else put("last_missed_day", e.lastMissedDay)
+        put("tags", e.tags.joinToString(","))
+        if (e.flag == null) putNull("flag") else put("flag", e.flag)
     }
 
     private fun entry(c: Cursor): Entry {
@@ -200,6 +213,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "kanna.db", n
             audioPath = strOrNull("audio_path"),
             missedCount = c.getInt(c.getColumnIndexOrThrow("missed_count")),
             lastMissedDay = strOrNull("last_missed_day"),
+            tags = (strOrNull("tags") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            flag = strOrNull("flag"),
         )
     }
 }

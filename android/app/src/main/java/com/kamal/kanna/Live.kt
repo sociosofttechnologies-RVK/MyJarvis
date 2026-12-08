@@ -64,12 +64,31 @@ object LiveMic {
     }
 
     fun label(): String = when (mode) {
-        Mode.LISTENING -> when (what) { "confirm" -> "Yes or no?"; else -> if (heard.isEmpty()) "Listening…" else "Go on… say “done”" }
-        Mode.RECORDING -> when (what) { "talk" -> "Recording your talk"; "slap" -> "Recording your slap"; else -> "Recording your voice" }
+        Mode.LISTENING -> when (what) { "confirm" -> Ask.question?.let { if (Ask.choices.size > 2) "Which one?" else "Yes or no?" } ?: "Yes or no?"; else -> if (heard.isEmpty()) "Listening…" else "Go on… pause to finish" }
+        Mode.RECORDING -> when (what) { "talk" -> "Recording your talk"; "slap" -> "Recording your slap"; "journal" -> "Listening to your entry"; else -> "Recording your voice" }
         Mode.THINKING -> "Thinking…"
         Mode.SPEAKING -> "Kanna is speaking"
         Mode.IDLE -> "Tap the mic to talk"
     }
+}
+
+/** A question Kanna is waiting on, shown on screen with buttons (Yes / No, or a short list to pick from). */
+object Ask {
+    @Volatile var question: String? = null
+        private set
+    @Volatile var choices: List<String> = emptyList()
+        private set
+    @Volatile var version = 0
+        private set
+    fun show(q: String, c: List<String>) { question = q; choices = c; version++; Bus.changed() }
+    fun clear() { if (question != null) { question = null; choices = emptyList(); version++; Bus.changed() } }
+}
+
+/** Journal entries found by voice ("find Project Impress yesterday"), shown on the Journal screen too. */
+object Found {
+    @Volatile var ids: List<Long> = emptyList()
+    @Volatile var hint: String = ""
+    fun set(h: String, list: List<Long>) { hint = h; ids = list; Bus.changed() }
 }
 
 /**
