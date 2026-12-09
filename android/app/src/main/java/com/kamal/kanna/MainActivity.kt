@@ -35,6 +35,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.kamal.kanna.core.BriefKind
 import com.kamal.kanna.core.Clip
+import com.kamal.kanna.core.Edits
 import com.kamal.kanna.core.Entry
 import com.kamal.kanna.core.Flag
 import com.kamal.kanna.core.Journal
@@ -67,6 +68,7 @@ class MainActivity : Activity() {
     private var jDay: LocalDate = LocalDate.now()
     private var jQuery = ""
     private var jTalks = false
+    private var showOpen = false
     private var talkStatus: TextView? = null
     private var tab = "today"
     private var talkTitle = ""
@@ -372,6 +374,7 @@ class MainActivity : Activity() {
                 if (ranked.isEmpty()) add(tv("Nothing open. Tap the mic and say what you want to add.", 14f, MUTED))
                 ranked.forEachIndexed { i, e ->
                     add(row(12).apply {
+                        setOnClickListener { entryMenu(e) }
                         addView(tv("${i + 1}", 13f, WHITE, true).apply {
                             gravity = Gravity.CENTER; background = bg(if (i == 0) RED else LINE, 8)
                             layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
@@ -388,6 +391,7 @@ class MainActivity : Activity() {
 
         val missed = open.filter { it.kind == Kind.REMINDER && it.dueAt != null && it.dueAt < dayEnd && (!it.hasTime || it.dueAt <= now) && (it.dueAt < dayStart || it.missedCount > 0 || hour >= 20) }
         if (missed.isNotEmpty()) add(card(Color.parseColor("#2A0A0C"), 18, 14, 4, Color.parseColor("#7A1219")).apply {
+            setOnClickListener { pickEntry("Missed", missed) }
             add(tv("Missed: " + missed.joinToString(", ") { it.text }, 15f, WHITE, true))
             add(tv(if (prefs.slapOn) "Slap Me will play your own voice" else "Say “done” or “remind me again in an hour”", 13f, Color.parseColor("#FFB3B3")))
         })
@@ -396,12 +400,14 @@ class MainActivity : Activity() {
             val rem = open.filter { it.kind == Kind.REMINDER && it.dueAt != null && it.dueAt in dayStart until dayEnd }
             val blocked = open.filter { it.kind == Kind.BLOCKER }
             add(card(radius = 16, pad = 12, gap = 2).apply {
+                setOnClickListener { pickEntry("Reminders today", rem) }
                 add(tv("Reminders today", 12f, MUTED))
                 add(tv(rem.firstOrNull()?.text ?: "None", 15f, WHITE, true))
                 add(tv(rem.firstOrNull()?.let { r -> if (r.hasTime) SimpleDateFormat("h:mm a", Locale.ENGLISH).format(Date(r.dueAt!!)) else "in the brief" }
                     ?.let { if (rem.size > 1) "$it · +${rem.size - 1} more" else it } ?: "", 13f, MUTED))
             }, 1f)
             add(card(radius = 16, pad = 12, gap = 2).apply {
+                setOnClickListener { pickEntry("Blocked", blocked) }
                 add(tv("Blocked", 12f, MUTED))
                 add(tv(blocked.firstOrNull()?.let { projects[it.projectId]?.name ?: "Inbox" } ?: "Nothing", 15f, WHITE, true))
                 add(tv(blocked.firstOrNull()?.text ?: "", 13f, MUTED))
@@ -414,6 +420,7 @@ class MainActivity : Activity() {
             if (ps.isEmpty()) add(tv("Tap the mic and say “create project Malari under Work”.", 14f, MUTED))
             for (p in ps) add(row().apply {
                 background = bg(CARD, 14); setPadding(dp(14), dp(10), dp(14), dp(10))
+                setOnClickListener { projectMenu(p) }; contentDescription = "${p.name}, tap to edit or delete"
                 val (label, fill, fg) = when (p.priority) {
                     Priority.HIGH -> Triple("HIGH", RED, WHITE); Priority.MEDIUM -> Triple("MED", LINE, Color.parseColor("#E5E5E5")); Priority.LOW -> Triple("LOW", Color.parseColor("#1F1F1F"), MUTED)
                 }
@@ -422,6 +429,32 @@ class MainActivity : Activity() {
                 val st = if (p.parked) "Parked" else when (p.status) { Status.ON_TRACK -> "On track"; Status.AT_RISK -> "At risk"; Status.BLOCKED -> "Blocked"; Status.DONE -> "Done" }
                 add(tv(st, 13f, if (p.status == Status.AT_RISK || p.status == Status.BLOCKED) RED_TEXT else MUTED))
             })
+        })
+
+        // Every open task, reminder and blocker: tap to edit, finish or delete
+        val items = open.filter { it.kind in setOf(Kind.TASK, Kind.REMINDER, Kind.BLOCKER) }
+            .sortedWith(compareBy({ it.dueAt ?: Long.MAX_VALUE }, { it.priority.ordinal }))
+        add(col(8).apply {
+            add(row().apply {
+                add(h2("Open items (${items.size})"), 1f)
+                add(tv(if (showOpen) "Hide" else "Show", 13f, RED_TEXT, true).apply { setPadding(dp(8), dp(6), dp(4), dp(6)); setOnClickListener { showOpen = !showOpen; render() } })
+            })
+            if (showOpen) {
+                if (items.isEmpty()) add(tv("Nothing open.", 14f, MUTED))
+                val f = SimpleDateFormat("EEE d MMM, h:mm a", Locale.ENGLISH); val fd = SimpleDateFormat("EEE d MMM", Locale.ENGLISH)
+                for (e in items) add(row(10).apply {
+                    background = bg(CARD, 14, if (e.flag == Flag.ESCALATED) RED else null); setPadding(dp(14), dp(10), dp(14), dp(10))
+                    add(col(2).apply {
+                        add(tv(e.text.ifBlank { "Voice entry" }, 15f, WHITE, true))
+                        add(tv(listOfNotNull(e.kind.name.lowercase(), projects[e.projectId]?.name ?: "Unsorted",
+                            e.dueAt?.let { if (e.hasTime) f.format(Date(it)) else fd.format(Date(it)) },
+                            if (e.priority == Priority.HIGH) "high" else null).joinToString(" · "), 12f, MUTED))
+                    }, 1f)
+                    add(tv("⋯", 20f, MUTED, true))
+                    setOnClickListener { entryMenu(e) }
+                })
+            }
+            add(tv("Tap any item, card or project to edit or delete it.", 12f, MUTED))
         })
 
         add(button("Read brief") { tab = "quiet"; render() })
@@ -450,12 +483,12 @@ class MainActivity : Activity() {
         })
         add(col(8).apply {
             val clips = db.clips("SLAP")
-            add(row().apply { add(h2("Your slap clips"), 1f); add(tv("${clips.size} recorded", 12f, MUTED)) })
+            add(row().apply { add(h2("Your slap clips"), 1f); add(tv("${clips.size} recorded · tap a name to edit", 12f, MUTED)) })
             for (c in clips.reversed()) add(clipRow(c, when {
                 c.projectId != null -> "${projects[c.projectId]?.name ?: "A project"} only"
                 c.stream != null -> "${c.stream} stream"
                 else -> "for anything that slips"
-            }))
+            }) { editSlap(c) })
             add(row().apply {
                 background = bg(BG, 14, Color.parseColor("#525252")); setPadding(dp(12), dp(12), dp(12), dp(12))
                 add(tv("Tap the mic and say “record a slap for Malari” (or for Personal, or just “record a slap”)", 13f, Color.parseColor("#E5E5E5")), 1f)
@@ -506,11 +539,11 @@ class MainActivity : Activity() {
             if (c.tags.isNotEmpty()) add(row(6).apply {
                 c.tags.forEach { addView(tv(it, 11f, RED_TEXT, true).apply { background = bg(BG, 999, RED); setPadding(dp(8), dp(2), dp(8), dp(2)) }) }
             })
-            if (onRename != null) { setOnClickListener { onRename() }; contentDescription = "Rename $name" }
+            if (onRename != null) { setOnClickListener { onRename() }; contentDescription = "Edit $name" }
         }, 1f)
         add(tv("✕", 15f, MUTED).apply {
             setPadding(dp(10), dp(10), dp(4), dp(10)); contentDescription = "Delete ${c.title}"
-            setOnClickListener { Db.get(this@MainActivity).deleteClip(c.id); Scheduler.rescheduleTalks(this@MainActivity); render() }
+            setOnClickListener { deleteClip(c) }
         })
     }
 
@@ -542,7 +575,7 @@ class MainActivity : Activity() {
             })
             if (!recording) {
                 val all = (prefs.talkTags + talkTags).distinctBy { it.lowercase() }
-                add(chipStrip(all.map { t -> chip(t, t in talkTags) { if (!talkTags.remove(t)) talkTags.add(t); render() } } +
+                add(chipStrip(all.map { t -> chip(t, t in talkTags) { if (!talkTags.remove(t)) talkTags.add(t); render() }.apply { setOnLongClickListener { tagMenu(t); true } } } +
                     chip("+ Tag", false) { askTag { t -> talkTags.add(t); render() } }))
             }
             addView(MicView(this@MainActivity).apply {
@@ -560,12 +593,12 @@ class MainActivity : Activity() {
             add(tv("Future me: tap the mic on Today and say “talk to me tomorrow at 7”", 14f))
         })
         add(col(8).apply {
-            add(row().apply { add(h2("Your talks"), 1f); add(tv("tap a name to edit", 12f, MUTED)) })
+            add(row().apply { add(h2("Your talks"), 1f); add(tv("tap a name to edit · hold a tag to rename", 12f, MUTED)) })
             val everything = Db.get(this@MainActivity).clips("TALK").reversed()
             val used = everything.flatMap { it.tags }.distinctBy { it.lowercase() }
             if (talkFilter != null && used.none { it.equals(talkFilter, true) }) talkFilter = null
             if (used.isNotEmpty()) add(chipStrip(listOf(chip("All", talkFilter == null) { talkFilter = null; render() }) +
-                used.map { t -> chip(t, t.equals(talkFilter, true)) { talkFilter = t; render() } }))
+                used.map { t -> chip(t, t.equals(talkFilter, true)) { talkFilter = t; render() }.apply { setOnLongClickListener { tagMenu(t); true } } }))
             val talks = talkFilter?.let { f -> everything.filter { c -> c.tags.any { it.equals(f, true) } } } ?: everything
             if (talks.isEmpty()) add(tv("No talks yet.", 14f, MUTED))
             val f = SimpleDateFormat("EEE d MMM, h:mm a", Locale.ENGLISH)
@@ -597,6 +630,16 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
         val chosen = linkedSetOf<String>().apply { addAll(c.tags) }
+        var playAt = c.playAt; var played = c.played
+        val when_ = FrameLayout(this)
+        fun drawWhen() {
+            when_.removeAllViews()
+            when_.addView(chipStrip(listOfNotNull(
+                tv(when { playAt == null -> "Future me: off"; played -> "Future me: played"; else -> "Future me: ${whenFmt.format(Date(playAt!!))}" }, 13f, MUTED).apply { setPadding(0, dp(8), dp(6), dp(8)) },
+                chip(if (playAt == null || played) "Set time" else "Change", false) { pickWhen(playAt, true) { t, _ -> playAt = t; played = false; drawWhen() } },
+                if (playAt != null) chip("Off", false) { playAt = null; played = false; drawWhen() } else null)))
+        }
+        drawWhen()
         val strip = FrameLayout(this)
         fun drawChips() {
             strip.removeAllViews()
@@ -607,12 +650,13 @@ class MainActivity : Activity() {
         drawChips()
         AlertDialog.Builder(this)
             .setTitle("Edit talk")
-            .setView(col(12).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(title); addView(strip) })
+            .setView(col(12).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(title); addView(strip); addView(when_) })
             .setPositiveButton("Save") { _, _ ->
                 val t = title.text.toString().trim()
                 val name = t.ifBlank { "Talk · " + SimpleDateFormat("EEE d MMM, h:mm a", Locale.ENGLISH).format(Date(c.created)) }
-                Db.get(this).saveClip(c.copy(title = name, tags = chosen.toList())); render()
+                Db.get(this).saveClip(c.copy(title = name, tags = chosen.toList(), playAt = playAt, played = played)); changed()
             }
+            .setNeutralButton("Delete") { _, _ -> deleteClip(c) }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -702,18 +746,19 @@ class MainActivity : Activity() {
 
         // categories
         add(chipStrip(listOf(chip("All", jCat == null) { jCat = null; jSub = null; render() }) +
-            cats.map { c -> chip(c, c.equals(jCat, true)) { jCat = c; jSub = null; render() } } +
+            cats.map { c -> chip(c, c.equals(jCat, true)) { jCat = c; jSub = null; render() }.apply { setOnLongClickListener { categoryMenu(c); true } } } +
             chip("+ Category", false) { askText("New category", "e.g. Friends") { n -> prefs.categories = prefs.categories + n; jCat = n; render() } }))
 
         // sub-categories
         val dayStart = jDay.atStartOfDay(zone).toInstant().toEpochMilli()
         val dayEnd = jDay.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val dayEntries = db.entriesBetween(dayStart, dayEnd)
-        val subs = projects.filter { (jCat == null || it.stream.equals(jCat, true)) && it.status != com.kamal.kanna.core.Status.DONE }
-            .sortedWith(compareBy({ it.stream.lowercase() }, { it.name.lowercase() }))
+        val subs = projects.filter { jCat == null || it.stream.equals(jCat, true) }
+            .sortedWith(compareBy({ it.status == Status.DONE }, { it.stream.lowercase() }, { it.name.lowercase() }))
         add(col(8).apply {
             add(row().apply {
                 add(h2(if (jCat == null) "Sub-categories" else "$jCat"), 1f)
+                jCat?.let { c -> add(tv("Edit", 14f, MUTED, true).apply { setPadding(dp(8), dp(6), dp(8), dp(6)); contentDescription = "Rename or delete $c"; setOnClickListener { categoryMenu(c) } }) }
                 add(tv("+ Add", 14f, RED_TEXT, true).apply { setPadding(dp(8), dp(6), dp(4), dp(6)); setOnClickListener { addSubDialog(cats) } })
             })
             if (subs.isEmpty()) add(tv("None yet. Tap + Add, or tap the mic and say “add Project Impress under Work”.", 14f, MUTED))
@@ -725,13 +770,15 @@ class MainActivity : Activity() {
                     background = bg(if (sel) Color.parseColor("#2A0A0C") else CARD, 14, if (sel) RED else null)
                     setPadding(dp(14), dp(10), dp(14), dp(10))
                     add(col(2).apply {
-                        add(tv(p.name, 15f, WHITE, true))
-                        add(tv(listOfNotNull(if (jCat == null) p.stream else null, if (n > 0) "$n on this day" else null,
+                        add(tv(p.name, 15f, if (p.status == Status.DONE) MUTED else WHITE, true))
+                        add(tv(listOfNotNull(if (jCat == null) p.stream else null, if (p.status == Status.DONE) "done" else if (p.parked) "parked" else null, if (n > 0) "$n on this day" else null,
                             last?.let { "last: " + j.ago(it.created, now) }).joinToString(" · ").ifBlank { "no entries yet" }, 12f, MUTED))
                     }, 1f)
                     val flagged = db.allEntries().count { it.projectId == p.id && it.flag != null }
                     if (flagged > 0) add(tv("⚑ $flagged", 13f, RED_TEXT, true))
+                    add(tv("⋯", 20f, MUTED, true).apply { setPadding(dp(10), 0, dp(2), 0); contentDescription = "Edit or delete ${p.name}"; setOnClickListener { projectMenu(p) } })
                     setOnClickListener { jSub = if (sel) null else p.id; render() }
+                    setOnLongClickListener { projectMenu(p); true }
                     contentDescription = "${p.name}${if (sel) ", selected" else ""}"
                 })
             }
@@ -773,8 +820,9 @@ class MainActivity : Activity() {
             for (l in listOf("“Add category Friends”", "“Add Project Impress under Work”",
                 "“Project Impress, client wants the logo bigger. Escalate this. Tag design.”",
                 "“Find Project Impress yesterday” · “What did I say about the logo” · “Read back escalated”",
-                "“Journal brief”"))
+                "“Journal brief”", "“List my projects” → “two” · “Go through Project Impress” → next / repeat / play all"))
                 add(tv(l, 13f, Color.parseColor("#E5E5E5")))
+            add(tv("Edit or delete: tap an entry · tap ⋯ on a sub-category · hold a category chip", 12f, MUTED))
         })
     }
 
@@ -799,31 +847,262 @@ class MainActivity : Activity() {
         setOnClickListener { entryMenu(e) }
     }
 
-    /** Tap an entry: mark, escalate, clear, tags, move, delete. */
-    private fun entryMenu(e: Entry) {
+    // ---------------------------------------------------------------- Manual edit and delete (v0.8.1)
+    // Every item can be changed or removed by hand: entries (tasks, reminders, notes, updates, blockers,
+    // journal entries), sub-categories/projects, categories, slap clips, self talks and talk tags.
+
+    private val edits get() = Edits(Db.get(this))
+    private fun toast(s: String) = android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show()
+
+    /** After any manual change: alarms follow the data, screens redraw, the PC brain gets it on next sync. */
+    private fun changed(goneReminder: Long? = null) {
+        goneReminder?.let { runCatching { sys<android.app.NotificationManager>().cancel(Notifs.reminderId(it)) } }
+        Scheduler.rescheduleReminders(this); Scheduler.rescheduleTalks(this)
+        render()
+    }
+
+    private fun confirmDelete(title: String, message: String, onYes: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton("Delete") { _, _ -> onYes() }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun dialogBox(gap: Int = 12) = col(gap).apply { setPadding(dp(20), dp(8), dp(20), dp(4)) }
+    private fun label(t: String) = tv(t, 12f, MUTED, true)
+    private val whenFmt get() = SimpleDateFormat("EEE d MMM, h:mm a", Locale.ENGLISH)
+    private val dayFmt get() = SimpleDateFormat("EEE d MMM", Locale.ENGLISH)
+
+    /** Pick a date, then (optionally) a time. */
+    private fun pickWhen(start: Long?, withTime: Boolean, done: (Long, Boolean) -> Unit) {
+        val zone = ZoneId.systemDefault()
+        val base = java.time.Instant.ofEpochMilli(start ?: System.currentTimeMillis()).atZone(zone)
+        android.app.DatePickerDialog(this, { _, y, m, d ->
+            val day = LocalDate.of(y, m + 1, d)
+            if (!withTime) done(day.atTime(9, 0).atZone(zone).toInstant().toEpochMilli(), false)
+            else android.app.TimePickerDialog(this, { _, h, min ->
+                done(day.atTime(h, min).atZone(zone).toInstant().toEpochMilli(), true)
+            }, base.hour, base.minute, false).show()
+        }, base.year, base.monthValue - 1, base.dayOfMonth).show()
+    }
+
+    /** Several items behind one card: pick one, then its menu. */
+    private fun pickEntry(title: String, list: List<Entry>) {
+        when (list.size) {
+            0 -> return
+            1 -> entryMenu(list[0])
+            else -> AlertDialog.Builder(this).setTitle(title)
+                .setItems(list.map { it.text.ifBlank { "Voice entry" }.take(70) }.toTypedArray()) { _, i -> entryMenu(list[i]) }.show()
+        }
+    }
+
+    // ---------- entries ----------
+
+    /** Tap any entry: edit, done/reopen, mark, escalate, move, delete. */
+    private fun entryMenu(e0: Entry) {
         val db = Db.get(this)
+        val e = db.entry(e0.id) ?: return render()
+        val closable = e.kind in setOf(Kind.TASK, Kind.REMINDER, Kind.BLOCKER)
         val items = listOfNotNull(
+            "Edit…",
+            if (closable && e.open) "Mark done" else null,
+            if (closable && !e.open) "Reopen" else null,
             if (e.flag != Flag.MARKED) "Mark" else null,
             if (e.flag != Flag.ESCALATED) "Escalate" else null,
             if (e.flag != null) "Clear mark" else null,
-            "Edit tags", "Move to…", "Delete")
+            "Move to…", "Delete")
         AlertDialog.Builder(this).setTitle(e.text.ifBlank { "Voice entry" }.take(80)).setItems(items.toTypedArray()) { _, i ->
             when (items[i]) {
-                "Mark" -> { db.saveEntry(e.copy(flag = Flag.MARKED)); render() }
-                "Escalate" -> { db.saveEntry(e.copy(flag = Flag.ESCALATED, priority = Priority.HIGH)); render() }
-                "Clear mark" -> { db.saveEntry(e.copy(flag = null)); render() }
-                "Edit tags" -> askText("Tags (comma separated)", "e.g. design, client", e.tags.joinToString(", ")) { t ->
-                    db.saveEntry(e.copy(tags = t.split(',').map { it.trim() }.filter { it.isNotEmpty() })); render()
+                "Edit…" -> editEntry(e)
+                "Mark done" -> { edits.saveEntry(e, e.copy(open = false)); changed(e.id) }
+                "Reopen" -> { edits.saveEntry(e, e.copy(open = true)); changed() }
+                "Mark" -> { edits.saveEntry(e, e.copy(flag = Flag.MARKED)); changed() }
+                "Escalate" -> { edits.saveEntry(e, e.copy(flag = Flag.ESCALATED, priority = Priority.HIGH)); changed() }
+                "Clear mark" -> { edits.saveEntry(e, e.copy(flag = null)); changed() }
+                "Move to…" -> moveEntry(e)
+                "Delete" -> confirmDelete("Delete this ${e.kind.name.lowercase()}?",
+                    (if (e.audioPath?.contains("/journal/") == true) "Its recording is deleted too. " else "") + "This can't be undone.") {
+                    edits.deleteEntry(e); changed(e.id)
                 }
-                "Move to…" -> {
-                    val ps = db.projects().sortedWith(compareBy({ it.stream }, { it.name }))
-                    AlertDialog.Builder(this).setTitle("Move to").setItems(ps.map { "${it.stream} › ${it.name}" }.toTypedArray()) { _, k ->
-                        db.saveEntry(e.copy(projectId = ps[k].id)); render()
-                    }.show()
-                }
-                "Delete" -> AlertDialog.Builder(this).setTitle("Delete this entry?").setMessage("Its recording is deleted too. This can't be undone.")
-                    .setPositiveButton("Delete") { _, _ -> db.deleteEntry(e.id); render() }.setNegativeButton("Cancel", null).show()
             }
+        }.show()
+    }
+
+    private fun moveEntry(e: Entry) {
+        val ps = Db.get(this).projects().sortedWith(compareBy({ it.stream.lowercase() }, { it.name.lowercase() }))
+        val names = listOf("Unsorted (no sub-category)") + ps.map { "${it.stream} › ${it.name}" }
+        AlertDialog.Builder(this).setTitle("Move to").setItems(names.toTypedArray()) { _, k ->
+            edits.saveEntry(e, e.copy(projectId = if (k == 0) null else ps[k - 1].id)); changed()
+        }.show()
+    }
+
+    /** Full edit form: words, kind, priority, due date/time, tags, open/done. */
+    private fun editEntry(e: Entry) {
+        var kind = e.kind; var pri = e.priority; var due = e.dueAt; var hasTime = e.hasTime; var open = e.open
+        val text = EditText(this).apply {
+            setText(e.text); hint = "What it says"; minLines = 2; maxLines = 6
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val tags = EditText(this).apply { setText(e.tags.joinToString(", ")); hint = "Tags, comma separated"; isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT }
+        val kinds = FrameLayout(this); val pris = FrameLayout(this); val dueBox = FrameLayout(this); val openBox = FrameLayout(this)
+        fun draw() {
+            kinds.removeAllViews(); kinds.addView(chipStrip(listOf(Kind.TASK, Kind.REMINDER, Kind.NOTE, Kind.UPDATE, Kind.BLOCKER).map { k ->
+                chip(k.name.lowercase().replaceFirstChar { it.uppercase() }, kind == k) { kind = k; draw() } }))
+            pris.removeAllViews(); pris.addView(chipStrip(Priority.values().map { p ->
+                chip(p.name.lowercase().replaceFirstChar { it.uppercase() }, pri == p) { pri = p; draw() } }))
+            dueBox.removeAllViews(); dueBox.addView(chipStrip(listOfNotNull(
+                tv(due?.let { if (hasTime) whenFmt.format(Date(it)) else dayFmt.format(Date(it)) + " · in the brief" } ?: "No date", 14f, WHITE, true).apply { setPadding(0, dp(8), dp(6), dp(8)) },
+                chip("Date", false) { pickWhen(due, false) { t, _ -> due = t; hasTime = false; draw() } },
+                chip("Date + time", false) { pickWhen(due, true) { t, h -> due = t; hasTime = h; draw() } },
+                if (due != null) chip("Clear", false) { due = null; hasTime = false; draw() } else null)))
+            openBox.removeAllViews(); openBox.addView(chipStrip(listOf(chip("Open", open) { open = true; draw() }, chip("Done", !open) { open = false; draw() })))
+        }
+        draw()
+        AlertDialog.Builder(this).setTitle("Edit")
+            .setView(ScrollView(this).apply {
+                addView(dialogBox(8).apply {
+                    addView(text); addView(label("KIND")); addView(kinds); addView(label("PRIORITY")); addView(pris)
+                    addView(label("DUE")); addView(dueBox); addView(label("TAGS")); addView(tags); addView(label("STATUS")); addView(openBox)
+                })
+            })
+            .setPositiveButton("Save") { _, _ ->
+                val words = text.text.toString().trim()
+                if (words.isEmpty() && e.audioPath == null) { toast("Text can't be empty"); return@setPositiveButton }
+                edits.saveEntry(e, e.copy(text = words, kind = kind, priority = pri, dueAt = due, hasTime = due != null && hasTime, open = open,
+                    tags = tags.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() }))
+                changed(if (!open || kind != Kind.REMINDER) e.id else null)
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    // ---------- sub-categories / projects ----------
+
+    private fun projectMenu(p: com.kamal.kanna.core.Project) {
+        AlertDialog.Builder(this).setTitle("${p.stream} › ${p.name}").setItems(arrayOf("Edit…", "Delete…")) { _, i ->
+            if (i == 0) editProject(p) else deleteProject(p)
+        }.show()
+    }
+
+    private fun editProject(p: com.kamal.kanna.core.Project) {
+        val cats = (prefs.categories + Db.get(this).projects().map { it.stream }).distinctBy { it.lowercase() }
+        var cat = p.stream; var pri = p.priority; var st = p.status; var parked = p.parked
+        val name = EditText(this).apply { setText(p.name); hint = "Name"; isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS }
+        val catBox = FrameLayout(this); val priBox = FrameLayout(this); val stBox = FrameLayout(this)
+        fun draw() {
+            catBox.removeAllViews(); catBox.addView(chipStrip(cats.map { c -> chip(c, c.equals(cat, true)) { cat = c; draw() } }))
+            priBox.removeAllViews(); priBox.addView(chipStrip(Priority.values().map { x -> chip(x.name.lowercase().replaceFirstChar { it.uppercase() }, pri == x) { pri = x; draw() } }))
+            stBox.removeAllViews(); stBox.addView(chipStrip(listOf(Status.ON_TRACK to "On track", Status.AT_RISK to "At risk", Status.BLOCKED to "Blocked", Status.DONE to "Done")
+                .map { (s, l) -> chip(l, st == s) { st = s; draw() } } + chip("Parked", parked) { parked = !parked; draw() }))
+        }
+        draw()
+        AlertDialog.Builder(this).setTitle("Edit sub-category")
+            .setView(ScrollView(this).apply { addView(dialogBox(8).apply {
+                addView(name); addView(label("CATEGORY")); addView(catBox); addView(label("PRIORITY")); addView(priBox); addView(label("STATUS")); addView(stBox)
+            }) })
+            .setPositiveButton("Save") { _, _ ->
+                val n = name.text.toString()
+                edits.projectNameProblem(n, p.id)?.let { toast(it); return@setPositiveButton }
+                val saved = edits.saveProject(p, p.copy(name = n, stream = cat, priority = pri, status = st, parked = parked))
+                if (jSub == p.id) jCat = saved.stream
+                changed()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun deleteProject(p: com.kamal.kanna.core.Project) {
+        val n = edits.entriesOf(p.id).size
+        val db = Db.get(this)
+        fun finish(keep: Boolean) {
+            val gone = edits.deleteProject(p, keep)
+            // slap clips recorded for this sub-category: keep them for its category, or delete them with it
+            db.clips("SLAP").filter { it.projectId == p.id }.forEach { c ->
+                if (keep) db.saveClip(c.copy(projectId = null, stream = p.stream)) else db.deleteClip(c.id)
+            }
+            if (jSub == p.id) jSub = null
+            gone.forEach { runCatching { sys<android.app.NotificationManager>().cancel(Notifs.reminderId(it.id)) } }
+            changed()
+        }
+        val b = AlertDialog.Builder(this).setTitle("Delete ${p.name}?").setNegativeButton("Cancel", null)
+        if (n == 0) b.setMessage("It has no entries.").setPositiveButton("Delete") { _, _ -> finish(false) }.show()
+        else b.setMessage("It has $n ${if (n == 1) "entry" else "entries"}. Keep them (they move to Unsorted) or delete them with it? Deleted entries can't be brought back.")
+            .setPositiveButton("Delete all") { _, _ -> finish(false) }
+            .setNeutralButton("Keep entries") { _, _ -> finish(true) }.show()
+    }
+
+    // ---------- categories ----------
+
+    private fun categoryMenu(c: String) {
+        AlertDialog.Builder(this).setTitle(c).setItems(arrayOf("Rename…", "Delete…")) { _, i ->
+            if (i == 0) askText("Rename category", "New name", c) { n ->
+                if (n.isBlank() || n == c) return@askText
+                val db = Db.get(this)
+                prefs.categories = edits.renameCategory(c, n, prefs.categories)
+                db.clips("SLAP").filter { it.stream.equals(c, true) }.forEach { db.saveClip(it.copy(stream = n)) }
+                jCat = n; changed()
+            } else {
+                val subs = edits.projectsIn(c)
+                val n = subs.sumOf { edits.entriesOf(it.id).size }
+                confirmDelete("Delete $c?", if (subs.isEmpty()) "It has no sub-categories." else
+                    "Its ${subs.size} sub-categor${if (subs.size == 1) "y" else "ies"} (${subs.joinToString(", ") { it.name }}) and $n ${if (n == 1) "entry" else "entries"} are deleted too. " +
+                        "To keep any, move them first (tap ⋯ on a sub-category → Edit → Category). This can't be undone.") {
+                    val db = Db.get(this)
+                    val ids = subs.map { it.id }.toSet()
+                    val (out, gone) = edits.deleteCategory(c, prefs.categories)
+                    prefs.categories = out
+                    db.clips("SLAP").filter { it.projectId in ids || it.stream.equals(c, true) }.forEach { db.deleteClip(it.id) }
+                    gone.forEach { runCatching { sys<android.app.NotificationManager>().cancel(Notifs.reminderId(it.id)) } }
+                    jCat = null; jSub = null; changed()
+                }
+            }
+        }.show()
+    }
+
+    // ---------- slap clips, self talks, talk tags ----------
+
+    private fun deleteClip(c: Clip) = confirmDelete("Delete this recording?", "“${c.title.removePrefix("Talk · ")}” is deleted from the phone. This can't be undone.") {
+        Db.get(this).deleteClip(c.id); changed()
+    }
+
+    /** Rename a slap clip and choose what it's for: anything, a category, or one sub-category. */
+    private fun editSlap(c: Clip) {
+        val db = Db.get(this)
+        val projects = db.projects().sortedWith(compareBy({ it.stream.lowercase() }, { it.name.lowercase() }))
+        val cats = (prefs.categories + projects.map { it.stream }).distinctBy { it.lowercase() }
+        var pid = c.projectId; var stream = c.stream
+        val title = EditText(this).apply { setText(c.title.substringAfter("· ", c.title)); hint = "Name"; isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES }
+        val box = FrameLayout(this)
+        fun draw() {
+            box.removeAllViews()
+            box.addView(col(8).apply {
+                addView(chipStrip(listOf(chip("Anything", pid == null && stream == null) { pid = null; stream = null; draw() }) +
+                    cats.map { s -> chip(s, pid == null && s.equals(stream, true)) { pid = null; stream = s; draw() } }))
+                addView(chipStrip(projects.map { p -> chip(p.name, pid == p.id) { pid = p.id; stream = null; draw() } }))
+            })
+        }
+        draw()
+        AlertDialog.Builder(this).setTitle("Edit slap clip")
+            .setView(dialogBox(8).apply { addView(title); addView(label("PLAYS FOR")); addView(box) })
+            .setPositiveButton("Save") { _, _ ->
+                val prefix = c.title.substringBefore("· ", "").let { if (it.isNotEmpty() && c.title.contains("· ")) "$it· " else "" }
+                val t = title.text.toString().trim().ifBlank { c.title.substringAfter("· ", c.title) }
+                db.saveClip(c.copy(title = prefix + t, projectId = pid, stream = stream)); changed()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    /** Long-press a talk tag: rename or delete it (also on every talk that uses it). */
+    private fun tagMenu(t: String) {
+        val db = Db.get(this)
+        fun retag(to: String?) {
+            prefs.talkTags = prefs.talkTags.flatMap { if (it.equals(t, true)) listOfNotNull(to) else listOf(it) }
+            db.clips("TALK").filter { c -> c.tags.any { it.equals(t, true) } }.forEach { c ->
+                db.saveClip(c.copy(tags = c.tags.flatMap { if (it.equals(t, true)) listOfNotNull(to) else listOf(it) }.distinctBy { it.lowercase() }))
+            }
+            if (talkTags.removeIf { it.equals(t, true) } && to != null) talkTags.add(to)
+            if (talkFilter.equals(t, true)) talkFilter = to
+            changed()
+        }
+        AlertDialog.Builder(this).setTitle("Tag: $t").setItems(arrayOf("Rename…", "Delete")) { _, i ->
+            if (i == 0) askText("Rename tag", "New name", t) { n -> if (n.isNotBlank() && n != t) retag(n.replace(",", " ").take(24)) }
+            else confirmDelete("Delete tag $t?", "It's removed from your talks too; the talks stay.") { retag(null) }
         }.show()
     }
 

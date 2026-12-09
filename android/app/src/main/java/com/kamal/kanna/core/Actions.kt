@@ -20,6 +20,8 @@ sealed interface Follow {
     data class PlayClips(val clips: List<ClipItem>) : Follow
     data class RecordSlap(val projectId: Long?, val stream: String?, val label: String) : Follow
     data class SetPref(val key: String, val value: String) : Follow
+    /** Go through projects / one project's entries; the app runs the back-and-forth. */
+    data class Browse(val target: String, val list: Boolean) : Follow
 }
 
 data class ClipItem(val name: String, val path: String)
@@ -72,6 +74,7 @@ class Actions(private val store: Store, private val zone: ZoneId = ZoneId.system
             is Cmd.Read -> read(c, raw, now, nowMs)
             is Cmd.RecordSlap -> recordSlap(c)
             is Cmd.SetMode -> setMode(c)
+            is Cmd.Browse -> Reply("", Follow.Browse(c.target, c.list))
         }
     }
 

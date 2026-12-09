@@ -18,6 +18,9 @@ import androidx.core.content.ContextCompat
 import com.kamal.kanna.core.Actions
 import com.kamal.kanna.core.BriefItem
 import com.kamal.kanna.core.BriefKind
+import com.kamal.kanna.core.Browse
+import com.kamal.kanna.core.BrowseParser
+import com.kamal.kanna.core.Nav
 import com.kamal.kanna.core.Briefs
 import com.kamal.kanna.core.Clip
 import com.kamal.kanna.core.ClipItem
@@ -309,6 +312,7 @@ class KannaService : Service() {
             is Follow.PlayClips -> playClips(r.say, f.clips)
             is Follow.RecordSlap -> say(r.say) { recordSlap(f.projectId, f.stream, f.label) }
             is Follow.SetPref -> say(r.say) { applyPref(f.key, f.value); idle() }
+            is Follow.Browse -> browse(f.target, f.list)
             is Follow.Silence, null -> say(r.say) { idle() }
         }
     }
@@ -526,7 +530,7 @@ class KannaService : Service() {
 
     private fun isCommand(c: Cmd): Boolean = when (c) {
         is Cmd.Remind, is Cmd.Brief, is Cmd.Ask, is Cmd.Brain, is Cmd.SelfTalk, is Cmd.PlayTalk, is Cmd.PlaySlaps, is Cmd.RecordSlap,
-        is Cmd.SetMode, is Cmd.Undo, is Cmd.Stop, is Cmd.CreateProject, is Cmd.Snooze, is Cmd.Park -> true
+        is Cmd.SetMode, is Cmd.Undo, is Cmd.Stop, is Cmd.CreateProject, is Cmd.Snooze, is Cmd.Park, is Cmd.Browse -> true
         is Cmd.Read -> !c.soft
         else -> false
     }
@@ -542,6 +546,8 @@ class KannaService : Service() {
             }
             return
         }
+        // "list my projects", "go through Malari": listening, not a new entry
+        if (durationMs < 12_000L && BrowseParser.parse(words) != null) { file?.delete(); handle(words); return }
         when (val c = JournalParser.parse(words, allCategories())) {
             is JCmd.AddCategory -> { file?.delete(); addCategory(c.name) }
             is JCmd.AddSub -> { file?.delete(); addSub(c.name, c.category) }
@@ -664,6 +670,94 @@ class KannaService : Service() {
         val path = e.audioPath?.takeIf { File(it).exists() }
         if (path != null && QuietState.canSpeak(this)) say(head) { LiveMic.set(LiveMic.Mode.SPEAKING); speaker.play(path) { idle() } }
         else say("$head ${e.text.ifBlank { "A voice entry. Use earphones to hear it." }}") { idle() }
+    }
+
+
+    // ---------- going through projects by voice (v0.9) ----------
+
+    private val browser get() = Browse(db)
+
+    /** "list my projects", "go through my work projects", "go through Malari", "listen to Project Impress". */
+    private fun browse(target: String, list: Boolean) {
+        when (val t = browser.resolve(target, allCategories())) {
+            is Browse.Target.One -> browseEntries(t.project.id, t.project.name)
+            is Browse.Target.Category -> browseList(t.name)
+            is Browse.Target.All -> browseList(null)
+            is Browse.Target.Unsorted -> browseEntries(null, "Unsorted")
+            is Browse.Target.NotFound -> say("I couldn't find ${t.said}. Say: list my projects.") { idle() }
+        }
+    }
+
+    /** Names the projects; you say "two", a name, or tap one. */
+    private fun browseList(category: String?) {
+        val ps = browser.projects(category)
+        if (ps.isEmpty()) {
+            say("No projects${category?.let { " under $it" } ?: ""} yet. Tap the mic and say: add Malari under Work.") { idle() }
+            return
+        }
+        Bus.log("Kanna: ${browser.listLine(ps, category)}")
+        ask(category?.let { "$it projects" } ?: "Your projects", ps.mapIndexed { i, p -> browser.choice(i, p) }, speak = browser.listLine(ps, category)) { ans ->
+            val a = ans?.trim().orEmpty()
+            if (a.isNotEmpty()) Bus.log("You: $a")
+            val idx = if (a.isEmpty()) null else browser.pickProject(a, ps)
+            when {
+                idx != null -> browseEntries(ps[idx].id, ps[idx].name)
+                a.isEmpty() -> say("Okay. Say: go through, and a project name, any time.") { idle() }
+                browser.nav(a, 0) == Nav.Stop || Dialog.answer(a) == false -> say("Okay.") { idle() }
+                else -> when (val t = browser.resolve(a, allCategories())) {
+                    is Browse.Target.One -> browseEntries(t.project.id, t.project.name)
+                    is Browse.Target.Category -> if (!t.name.equals(category, true)) browseList(t.name) else say("I couldn't tell which one. Tap one on the screen.") { idle() }
+                    else -> say("I couldn't tell which one. Say the number, like two.") { idle() }
+                }
+            }
+        }
+    }
+
+    /** Plays a project's entries one by one, newest first. */
+    private fun browseEntries(projectId: Long?, name: String, start: Int = 0) {
+        val es = browser.entries(projectId)
+        Found.set(name, es.map { it.id })   // same list on the Journal screen
+        if (es.isEmpty()) {
+            ask("$name has no entries", listOf("Projects", "Stop"), speak = "$name has no entries yet. Another project?") { ans ->
+                if (ans != null && (browser.nav(ans, 0) == Nav.Projects || Dialog.answer(ans) == true)) browseList(null) else say("Okay.") { idle() }
+            }
+            return
+        }
+        say(browser.intro(name, es.size)) { playOne(name, es, start.coerceIn(0, es.size - 1), all = false) }
+    }
+
+    private fun playOne(name: String, es: List<Entry>, i: Int, all: Boolean) {
+        val e = es[i]
+        val head = browser.head(e, i, es.size, System.currentTimeMillis())
+        val path = e.audioPath?.takeIf { File(it).exists() }
+        val after = { if (all && i + 1 < es.size) playOne(name, es, i + 1, true) else browseNext(name, es, i) }
+        if (path != null && QuietState.canSpeak(this)) say(head) { LiveMic.set(LiveMic.Mode.SPEAKING); speaker.play(path) { after() } }
+        else say("$head ${e.text.ifBlank { "A voice entry. Use earphones to hear it." }}") { after() }
+    }
+
+    /** After each entry: Next, Repeat, Previous, Play all, Stop (or "projects", or a number). */
+    private fun browseNext(name: String, es: List<Entry>, i: Int) {
+        val last = i == es.size - 1
+        val choices = if (last) listOf("Repeat", "Previous", "Projects", "Stop") else listOf("Next", "Repeat", "Previous", "Play all", "Stop")
+        val speak = when {
+            es.size == 1 -> "That's all for $name. Repeat, or another project?"
+            last -> "That was the last one for $name. Repeat, or another project?"
+            else -> "Next?"
+        }
+        ask("$name · ${i + 1} of ${es.size}", choices, speak) { ans ->
+            if (!ans.isNullOrBlank()) Bus.log("You: $ans")
+            when (val n = browser.nav(ans, es.size)) {
+                Nav.Next -> if (last) say("That was the last one.") { idle() } else playOne(name, es, i + 1, false)
+                Nav.Previous -> if (i == 0) say("That's the newest one.") { browseNext(name, es, i) } else playOne(name, es, i - 1, false)
+                Nav.Repeat -> playOne(name, es, i, false)
+                Nav.PlayAll -> if (last) playOne(name, es, i, false) else playOne(name, es, i + 1, true)
+                Nav.Projects -> browseList(null)
+                is Nav.Jump -> playOne(name, es, n.index.coerceIn(0, es.size - 1), false)
+                Nav.Stop -> say("Okay.") { idle() }
+                null -> if (ans.isNullOrBlank()) say("Stopped. Say: go through $name, to hear it again.") { idle() }
+                    else handle(ans)   // you said something else: treat it as a new command
+            }
+        }
     }
 
     // ---------- self talk and slap clips ----------

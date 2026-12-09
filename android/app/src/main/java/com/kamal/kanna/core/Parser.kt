@@ -24,6 +24,8 @@ sealed interface Cmd {
     /** Read out a project's (or stream's, or the Inbox's) entries. */
     data class Read(val target: String, val soft: Boolean = false) : Cmd  // soft: if nothing matches, it was an update
     data class RecordSlap(val target: String) : Cmd
+    /** Go through projects and listen to their entries (list = name the projects first). */
+    data class Browse(val target: String, val list: Boolean) : Cmd
     data class SetMode(val key: String, val value: String) : Cmd
     /** Needs the PC brain: learned | plan | now | why | teach | question */
     data class Brain(val kind: String, val text: String) : Cmd
@@ -120,6 +122,7 @@ object Parser {
         if (Regex("^(undo|undo that|cancel that|delete that|remove that|scratch that|venam|vendam)$").matches(t)) return Cmd.Undo
 
         modes(t)?.let { return it }
+        BrowseParser.parse(t)?.let { return Cmd.Browse(it.target, it.list) }
         read(t)?.let { return it }
         brain(t)?.let { return it }
 
